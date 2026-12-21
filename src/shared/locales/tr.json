@@ -261,7 +261,7 @@
   "update.download": "İndir",
   "update.downloading": "İndiriliyor…",
   "update.downloadDone": "İndirildi ve doğrulandı",
-  "update.verified": "sha512 doğru",
+  "update.verified": "sağlama doğrulandı",
   "update.checksumFail": "Sağlama tutmuyor",
   "update.downloadFailed": "İndirme başarısız",
   "update.cancel": "İndirmeyi durdur",

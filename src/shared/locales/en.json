@@ -261,7 +261,7 @@
   "update.download": "Download",
   "update.downloading": "Downloading…",
   "update.downloadDone": "Downloaded and verified",
-  "update.verified": "sha512 matches",
+  "update.verified": "checksum verified",
   "update.checksumFail": "Checksum mismatch",
   "update.downloadFailed": "Download failed",
   "update.cancel": "Stop the download",

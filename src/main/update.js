@@ -6,12 +6,13 @@
  * Novus already does this for its companion app (src/main/novus-stream.js), so the same
  * shape is used for Novus itself: *check → download → let the user start the installer*.
  * Nothing is ever replaced silently — `install()` refuses unless the artifact was fully
- * downloaded, matched its declared sha512 and the user confirmed.
+ * downloaded, matched the digest its source declared and the user confirmed.
  *
  * Three sources are supported, tried in this order, because a self-built app has no public
  * release feed on day one:
  *   · `updateUrl`  — a manifest the maintainer publishes (electron-builder `latest.yml` or JSON)
- *   · `updateRepo` — a GitHub repository, read through the public releases API
+ *   · `updateRepo` — a GitHub repository, read through the public releases API (no token, so the
+ *                    repository has to be public; this is the shipped default)
  *   · `updateDir`  — a local/network folder holding the manifest and the installer, which is
  *                    how the feature stays usable (and testable) with no internet at all.
  *
@@ -36,6 +37,12 @@ const MANIFEST_NAMES = ['latest.yml', 'latest-mac.yml', 'manifest.json', 'update
 const USER_AGENT = 'Mozilla/5.0 (Novus update check)';
 const ARCHIVE_EXT = /\.(exe|msi|zip|dmg|AppImage)$/i;
 const PRERELEASE = /-(alpha|beta|rc|preview|dev)\b/i;
+/* A release feed names its algorithm, a build manifest does not: GitHub answers
+   `sha256:<hex>` on an asset, electron-builder writes a bare sha512 base64 into `latest.yml`.
+   The label has to travel with the digest, or the bytes get hashed with the wrong algorithm and
+   a perfectly good installer is thrown away as corrupt. */
+const DIGEST_LABEL = /^([a-z0-9]+)[-:]([0-9a-f]+)$/i;
+const HASH_ALGOS = ['sha256', 'sha384', 'sha512'];
 
 /** Last check, kept so the card can repaint after a route change without another request. */
 let last = null;
@@ -122,6 +129,28 @@ function parseYamlish(text) {
   return out;
 }
 
+/**
+ * Split a declared digest from its algorithm label. GitHub writes `sha256:<hex>` on an asset,
+ * electron-builder writes a bare sha512 base64 in `latest.yml`; an unlabelled digest is sha512,
+ * because that is the only thing either of them has ever declared bare.
+ */
+function readDigest(raw) {
+  const text = String(raw ?? '').trim();
+  const labelled = DIGEST_LABEL.exec(text);
+  return {
+    value: labelled ? labelled[2] : text,
+    algo: (labelled ? labelled[1] : 'sha512').toLowerCase(),
+  };
+}
+
+/** Carry the algorithm on every declared file, whichever manifest shape it came from. */
+function withDigestAlgo(files = []) {
+  return files.map((file) => {
+    const digest = readDigest(file?.sha512);
+    return { ...file, sha512: digest.value, algo: digest.algo };
+  });
+}
+
 /** Accepts both `latest.yml` and a JSON manifest and returns one flat shape. */
 function parseManifestText(text, { json = false } = {}) {
   if (json) {
@@ -129,7 +158,7 @@ function parseManifestText(text, { json = false } = {}) {
     return {
       version: String(raw.version ?? raw.tag_name ?? '').replace(/^v/i, ''),
       notes: String(raw.notes ?? raw.body ?? ''),
-      files: Array.isArray(raw.files) ? raw.files : (raw.path ? [{ url: raw.path, sha512: raw.sha512, size: Number(raw.size) || 0 }] : []),
+      files: withDigestAlgo(Array.isArray(raw.files) ? raw.files : (raw.path ? [{ url: raw.path, sha512: raw.sha512, size: Number(raw.size) || 0 }] : [])),
       releaseDate: raw.releaseDate ?? raw.published_at ?? '',
     };
   }
@@ -137,7 +166,7 @@ function parseManifestText(text, { json = false } = {}) {
   return {
     version: String(y.version ?? '').replace(/^v/i, ''),
     notes: String(y.notes ?? y.releaseNotes ?? '').trim(),
-    files: y.files,
+    files: withDigestAlgo(y.files),
     releaseDate: y.releaseDate ?? '',
   };
 }
@@ -155,17 +184,17 @@ function fromGitHubRelease(release, { channel = 'stable' } = {}) {
   if (channel === 'stable' && release.prerelease) return null;
   const version = String(release.tag_name ?? release.name ?? '').replace(/^v/i, '').trim();
   if (!version) return null;
-  const files = (release.assets ?? []).map((asset) => {
-    const digest = String(asset.digest ?? '');
+  const files = withDigestAlgo((release.assets ?? []).map((asset) => {
+    const raw = String(asset.digest ?? '').trim();
     return {
       url: asset.browser_download_url ?? asset.download_url ?? '',
       name: asset.name ?? '',
       size: Number(asset.size) || 0,
       // GitHub prefixes the digest with the algorithm; electron-builder ships bare base64.
-      sha512: digest ? digest.replace(/^sha512-/i, '') : '',
-      hex: /^sha512-/i.test(digest) || /^[0-9a-f]+$/i.test(digest),
+      sha512: raw,
+      hex: /^[0-9a-f]+$/i.test(readDigest(raw).value),
     };
-  });
+  }));
   return { version, notes: String(release.body ?? '').trim(), files, releaseDate: release.published_at ?? '' };
 }
 
@@ -256,6 +285,9 @@ function evaluate(manifest, { kind, value, current, base = '' }) {
     localPath: chosen.localPath ?? (kind === 'dir' ? path.join(value, chosen.url ?? '') : ''),
     size: Number(chosen.size) || 0,
     sha512: chosen.sha512 || '',
+    /* Folder and manifest sources never name an algorithm, and `undefined` means exactly that:
+       sha512, the one electron-builder writes. */
+    algo: chosen.algo || 'sha512',
     hex: Boolean(chosen.hex),
   } : null;
 
@@ -373,9 +405,19 @@ function status() {
   };
 }
 
-function digestOf(file) {
+/**
+ * Which algorithm the declared digest has to be checked against. A name we do not hash (an
+ * algorithm GitHub starts publishing tomorrow, or a labelled `md5`) falls back to sha512, which
+ * cannot match — an unverifiable package is refused instead of being waved through.
+ */
+function hashAlgo(algo) {
+  const name = String(algo || 'sha512').toLowerCase();
+  return HASH_ALGOS.includes(name) ? name : 'sha512';
+}
+
+function digestOf(file, algo = 'sha512') {
   return new Promise((resolve, reject) => {
-    const hash = crypto.createHash('sha512');
+    const hash = crypto.createHash(algo);
     const stream = fs.createReadStream(file);
     stream.on('error', reject);
     stream.on('data', (chunk) => hash.update(chunk));
@@ -383,7 +425,7 @@ function digestOf(file) {
   });
 }
 
-/** electron-builder declares base64, GitHub declares hex — accept either. */
+/** A declared digest is hex or base64, of whatever algorithm named it — accept either. */
 function digestMatches(declared, hash) {
   if (!declared) return true;
   const bare = String(declared).trim();
@@ -403,7 +445,7 @@ async function download({ onProgress } = {}) {
 
   // A folder source already has the bytes on disk: verify in place, nothing to transfer.
   if (art.localPath && fs.existsSync(art.localPath)) {
-    const hash = await digestOf(art.localPath);
+    const hash = await digestOf(art.localPath, hashAlgo(art.algo));
     const verified = digestMatches(art.sha512, hash);
     const record = { file: art.localPath, name: path.basename(art.localPath), size: safeSize(art.localPath), verified, local: true, at: Date.now() };
     if (!verified) return { ok: false, reason: 'checksum', error: lang.t('update.checksumFail'), downloaded: record };
@@ -435,7 +477,11 @@ async function download({ onProgress } = {}) {
   }
 
   const total = Number(res.headers['content-length'] ?? art.size ?? 0);
-  const hash = crypto.createHash('sha512');
+  /* Both hashes run over the same bytes: sha512 because the record the card shows is always
+     sha512, the declared one because that is what the feed promised. */
+  const algo = hashAlgo(art.algo);
+  const hashes = new Map([['sha512', crypto.createHash('sha512')]]);
+  if (algo !== 'sha512') hashes.set(algo, crypto.createHash(algo));
   const out = fs.createWriteStream(target);
   let received = 0;
   onProgress?.({ phase: 'start', file: target, name: path.basename(target), total });
@@ -445,7 +491,7 @@ async function download({ onProgress } = {}) {
       res.on('data', (chunk) => {
         if (token.stopped) { res.destroy(); reject(new Error('cancelled')); return; }
         received += chunk.length;
-        hash.update(chunk);
+        for (const running of hashes.values()) running.update(chunk);
         out.write(chunk);
         onProgress?.({ phase: 'progress', received, total, percent: total ? Math.min(99, Math.round((received / total) * 100)) : 0 });
       });
@@ -461,8 +507,9 @@ async function download({ onProgress } = {}) {
   }
 
   await new Promise((resolve) => out.end(resolve));
-  const digest = hash.digest();
-  const verified = digestMatches(art.sha512, digest);
+  const digest = hashes.get('sha512').digest();
+  /* One `digest()` call per hash: when the feed declared sha512 the two are the same object. */
+  const verified = digestMatches(art.sha512, algo === 'sha512' ? digest : hashes.get(algo).digest());
   const record = { file: target, name: path.basename(target), size: received, verified, hex: digest.toString('hex'), base64: digest.toString('base64'), at: Date.now() };
   last = { ...last, downloaded: record };
   if (!verified) {
@@ -511,7 +558,7 @@ function installGate({ confirm, record }) {
 
 /**
  * Start the installer. Four independent gates: the user confirmed, the artifact finished
- * downloading, its sha512 matched, and the file is an .exe inside a folder we control or the
+ * downloading, its declared digest matched, and the file is an .exe inside a folder we control or the
  * configured source directory. Novus does not quit itself — the installer handles the swap and
  * the user reopens the app, which keeps this reversible if the install is cancelled.
  */
@@ -609,6 +656,7 @@ module.exports = {
   digestMatches,
   download,
   fromGitHubRelease,
+  hashAlgo,
   install,
   parseManifestText,
   parseYamlish,

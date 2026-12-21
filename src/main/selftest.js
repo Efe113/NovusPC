@@ -1487,9 +1487,40 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       });
       assert.equal(gh.version, '1.2.3');
       assert.equal(gh.files[0].sha512, 'AA', 'digest algoritma öneki silinmedi');
+      assert.equal(gh.files[0].algo, 'sha512', 'etiketsiz özet yanlış algoritmaya düştü');
       assert.equal(gh.files[0].hex, true);
       assert.equal(update.fromGitHubRelease({ tag_name: 'v2.0.0-beta.1', prerelease: true }), null, 'ön sürüm kararlı kanala girdi');
       assert.ok(update.fromGitHubRelease({ tag_name: 'v2.0.0-beta.1', prerelease: true }, { channel: 'early' }), 'ön sürüm erken kanalda yok');
+
+      /* The shape the release feed actually answers with, copied from the published v1.0.0 asset:
+         GitHub names the algorithm with a colon and gives sha256, while electron-builder writes a
+         bare sha512. Read `sha256:...` as if it were sha512 and a perfectly good installer fails
+         the checksum gate — which is the only gate standing between the feed and `spawn`. */
+      const bytes = Buffer.from('kurulum paketi');
+      const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+      const labelled = update.fromGitHubRelease({
+        tag_name: 'v1.0.0',
+        assets: [
+          { name: 'latest.yml', browser_download_url: 'https://d/latest.yml', size: 339, digest: 'sha256:c190' },
+          { name: 'Novus-Setup-1.0.0.exe', browser_download_url: 'https://d/Novus-Setup-1.0.0.exe', size: bytes.length, digest: `sha256:${sha256}` },
+        ],
+      });
+      assert.equal(labelled.files[1].algo, 'sha256', 'GitHub özeti algoritmasız okundu');
+      assert.equal(labelled.files[1].sha512, sha256, 'algoritma etiketi özete karıştı');
+      assert.equal(update.pickArtifact(labelled.files).name, 'Novus-Setup-1.0.0.exe', 'manifest paketi seçildi');
+      assert.equal(update.digestMatches(labelled.files[1].sha512, crypto.createHash('sha256').update(bytes).digest()), true, 'sha256 özeti doğrulanamadı');
+      assert.equal(update.digestMatches(labelled.files[1].sha512, crypto.createHash('sha512').update(bytes).digest()), false, 'sha256 özeti sha512 ile doğrulandı');
+
+      // An algorithm this build cannot hash fails closed; it never turns into "no digest".
+      const unknown = update.fromGitHubRelease({
+        tag_name: 'v3.0.0',
+        assets: [{ name: 'a.exe', browser_download_url: 'https://d/a.exe', digest: 'md5:000102030405060708090a0b0c0d0e0f' }],
+      });
+      assert.equal(unknown.files[0].algo, 'md5');
+      assert.equal(update.hashAlgo(unknown.files[0].algo), 'sha512', 'bilinmeyen algoritma seçildi');
+      assert.equal(update.digestMatches(unknown.files[0].sha512, crypto.createHash('sha512').update(bytes).digest()), false, 'doğrulanamayan özet geçti');
+      assert.equal(update.hashAlgo(undefined), 'sha512', 'manifest kaynağı algoritmasız kaldı');
+      assert.equal(update.hashAlgo('SHA384'), 'sha384', 'büyük/küçük harf algoritmayı bozdu');
 
       assert.equal(update.pickSource({ url: 'u', repo: 'r', dir: 'd' }).kind, 'url', 'sıra: url önce gelmeli');
       assert.equal(update.pickSource({ url: '  ', repo: 'r', dir: 'd' }).kind, 'repo');
@@ -1539,6 +1570,17 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       assert.equal(mismatch.ok, false, 'yanlış digest kabul edildi');
       assert.equal(mismatch.reason, 'checksum', `sağlama hatası bildirilmedi: ${JSON.stringify(mismatch)}`);
       assert.equal((await update.install({ confirm: true })).reason, 'not-downloaded', 'doğrulanmamış paket indirilmiş sayıldı');
+
+      /* A manifest is allowed to name its algorithm the way a release feed does. Hashed with
+         sha512 anyway, a sha256 declaration is a checksum failure — the label has to reach the
+         hasher, not only the parser. */
+      fs.writeFileSync(path.join(root, 'latest.yml'), `version: 9.9.9\nfiles:\n  - url: novus-9.9.9.zip\n    sha512: sha256:${crypto.createHash('sha256').update(zip).digest('hex')}\n`);
+      const labelledDir = await update.check();
+      assert.equal(labelledDir.available, true, `etiketli besleme: ${JSON.stringify(labelledDir)}`);
+      assert.equal(labelledDir.artifact.algo, 'sha256', 'manifest algoritma etiketini yitirdi');
+      const labelledPull = await update.download();
+      assert.equal(labelledPull.ok, true, `etiketli sha256 doğrulaması: ${JSON.stringify(labelledPull)}`);
+      assert.equal(labelledPull.verified, true, 'etiketli sha256 doğrulanmadı');
 
       // Now a real .exe name — but the bytes are text, so the launch must fail, not crash.
       fs.writeFileSync(path.join(root, 'latest.yml'), 'version: 9.9.9\nfiles:\n  - url: Novus Setup 9.9.9.exe\n');
@@ -3075,12 +3117,29 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         'notes: |',
         '  selftest feed satırı',
       ].join('\n');
+      /* Same bytes, same artifact, digest labelled the way GitHub labels an asset — the shape the
+         shipped release feed answers with. Downloaded over http so the transfer itself hashes
+         twice instead of trusting the constant. */
+      const shaManifest = [
+        `version: ${newer}`,
+        'files:',
+        `  - url: ${artifact}`,
+        `    sha512: sha256:${crypto.createHash('sha256').update(payload).digest('hex')}`,
+        `    size: ${payload.length}`,
+        'notes: |',
+        '  sha256 etiketli besleme',
+      ].join('\n');
       let hits = 0;
       const server = http.createServer((req, res) => {
         hits += 1;
         if (req.url === '/latest.yml') {
           res.writeHead(200, { 'Content-Type': 'text/yaml; charset=utf-8' });
           res.end(manifest);
+          return;
+        }
+        if (req.url === '/latest-sha256.yml') {
+          res.writeHead(200, { 'Content-Type': 'text/yaml; charset=utf-8' });
+          res.end(shaManifest);
           return;
         }
         if (req.url === `/${artifact}`) {
@@ -3212,6 +3271,17 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         assert.ok(queuedFlow.row.includes(artifact), `kuyruk kartta paketi söylemiyor: ${queuedFlow.row}`);
         assert.equal(update.pendingInstall().queued, false, 'karttan vazgeçilen kuyruk duruyor');
         assert.equal(store.get().settings.updateArmed, false, 'kuyruk sonrası onay düşmedi');
+
+        /* The same feed with GitHub's `sha256:<hex>` label has to transfer *and* verify over the
+           real socket path, which keeps a second hash running beside the sha512 the record shows. */
+        store.setSettings({ updateUrl: `http://127.0.0.1:${server.address().port}/latest-sha256.yml` });
+        const shaFeed = await update.check();
+        assert.equal(shaFeed.available, true, `sha256 beslemesi: ${JSON.stringify(shaFeed)}`);
+        assert.equal(shaFeed.artifact.algo, 'sha256', 'besleme özeti algoritmasız okundu');
+        const shaPull = await update.download();
+        assert.equal(shaPull.ok, true, `sha256 akış doğrulaması: ${JSON.stringify(shaPull)}`);
+        assert.equal(shaPull.verified, true, 'sha256 akışı doğrulanmadı');
+        assert.equal(shaPull.size, payload.length, 'sha256 akışı yarım indi');
       } finally {
         update.cancelQueue();
         server.close();

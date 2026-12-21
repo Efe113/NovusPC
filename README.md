@@ -14,6 +14,11 @@ bir sonraki açılışa taşıma**, **tek `.exe` kurulum paketi** ve **Novus Str
 Elektron + React 19 + Vite + Tailwind CSS v4 + shadcn/ui + Framer Motion · 500 parçalık
 Novus ikon seti.
 
+Depo: <https://github.com/Efe113/NovusPC> (**public**). Sürümler GitHub Releases üzerinde
+`v<semver>` etiketi + `Novus-Setup-<sürüm>.exe` + `latest.yml` olarak durur; kartın
+varsayılan güncelleme kaynağı bu depodur ve token istemez — bu yüzden depo public olmak
+zorundadır.
+
 ```powershell
 npm install
 npm run build:renderer   # arayüzü dist/renderer'e derle (bir kez / değişiklik sonrası)
@@ -573,10 +578,22 @@ yarısını yapar: `exportWeeklyReport()`.
   → **yerel klasör**. Üçü de boşken hiçbir ağ isteği yapılmaz (`reason: 'not-configured'`);
   boş sayılan değer kırpıldıktan sonra belirlenir, yani tek bir boşluk karakteri kaynağı
   "dolu" yapmaz.
+- Depo alanının **varsayımı `Efe113/NovusPC`** olarak paketlenir (`store.js`), çünkü kartın
+  bakacağı yer ürünün kendi public release beslemesidir. İstek `Authorization` başlığı **taşımaz**,
+  yani özel (private) bir depo `404 → reason: 'http'` verir; kimlik doğrulamalı okuma bilinçli olarak
+  desteklenmez. Adlandırılmamış bir kaynak hiçbir isteği tetiklemez: denetim yalnızca karttaki
+  "Yenilikleri denetle" ile yapılır.
 - Yerel klasör ağı hiç denemez: `latest.yml / latest-mac.yml / manifest.json / update.json`
   aranır, yoksa klasördeki en yeni `exe|msi|zip|dmg|AppImage` adındaki sürüm numarasından
   okunur — ağsız denetimin yolu budur.
-- electron-builder `latest.yml` **base64** sha512, GitHub Releases **hex** sha512 bildirir;
+- **Bildirilen sağlamanın biçimi iki kaynakta farklıdır**: electron-builder `latest.yml` içine **etiketsiz
+  base64 sha512** yazar, GitHub Releases ise asset başına **`sha256:<hex>`** bildirir (algoritma
+  adı ve iki nokta ile). `readDigest()` etiketi ayırır, `hashAlgo()` hangi algoritmanın
+  hesaplanacağını söyler ve indirme sırasında iki hash birlikte koşar. Etiket yok sayılıp
+  GitHub'ın özetini sha512 ile kıyaslarsan (bu düzeltmeye kadar olan hata buydu) GitHub üzerinden
+  inen **sağlam** bir kurulum paketi sağlama hatasıyla reddedilir. Bilinmeyen bir algoritma sha512'ye
+  düşer ve
+  tutmaz — yani doğrulanamayan paket **geçmez**, "digest yok" sayılmaz.
   `digestMatches()` üç biçimi de (hex, base64, dolgusuz base64) kabul eder. Bildirilen sağlama
   boşsa doğrulama `true` döner (kaynak hiç digest vermemiş olabilir).
 - İndirme `userData/downloads/` altına yazar ve `update:progress` ile
@@ -627,8 +644,7 @@ yarısını yapar: `exportWeeklyReport()`.
 - **İmza**: `win.signtoolOptions` zaman damgası sunucusunu sabitler
   (`timestamp.digicert.com`), böylece imza sertifika süresi dolunca da doğrulanabilir kalır.
   Sertifikanın kendisi **depolanmaz**: `CSC_LINK` / `CSC_KEY_PASSWORD` ortamda varsa
-  `npm run dist` imzalar, yoksa imzasız çıkar. `publish: null` — hiçbir yerelle otomatik
-  yükleme yapılmaz.
+  `npm run dist` imzalar, yoksa imzasız çıkar.
 - `dist` / `dist:portable` / `dist:dir` satırlarının üçü de önce `build:renderer`, sonra
   `check:dist` çalıştırır. **`check:dist` var olma sebebi**: bir kullanıcı paketlenmiş
   uygulamayı açtığında `A JavaScript error occurred in the main process … SyntaxError:
@@ -639,13 +655,21 @@ yarısını yapar: `exportWeeklyReport()`.
   başladığını ve 1 MiB'den büyük olduğunu denetler, `latest.yml` sürümünü karşılaştırır ve
   PowerShell `Get-AuthenticodeSignature` ile imza durumunu **bilgi olarak** yazar (imzasız
   olmak bir hata değildir, ama bilinmelidir).
-- **`latest.yml` bilinçli olarak üretilmez**: `publish: null` olduğu sürece electron-builder
-  güncelleme manifestini yazmıyor — denendi, `--publish never` de config'deki `null`'ı geçersiz
-  kılamıyor. Bu bir eksik değil, çünkü kartın üç kaynağı da manifest istemez: yerel klasör
-  (`updateDir`) ve GitHub Releases API'si (`updateRepo`) doğrudan sürümün kendisine bakar. Kendi
-  deposuna yayınlamak isteyen `build.publish`'ı `{ provider: 'github', owner, repo }` yapsın; o an
-  `release/latest.yml` de üretilir ve `check:dist` içindeki sürüm karşılaştırması kendiliğinden
-  devreye girer.
+- **Yayın hedefi `build.publish` içinde yazılı** (`provider: github`, `Efe113/NovusPC`), ama
+  `dist`, `dist:portable` ve `dist:dir` satırları `--publish never` taşır — yani yerel bir
+  paketleme hiçbir şeye dokunmaz. Yükleme bilinçli bir adımdır: `npm run dist:publish`
+  (`--publish always`, token `GH_TOKEN`/`GITHUB_TOKEN` ortamdan gelir).
+- **`latest.yml` artık üretiliyor**: publish hedefi tanımlı olunca electron-builder kurulumun
+  yanına manifesti de yazıyor, `check:dist` de içindeki sürümü paketle karşılaştırıyor.
+  Kartın üç kaynağı da çalışmaya devam eder: `updateRepo` doğrudan release'in kendisine,
+  `updateUrl` bu manifeste, `updateDir` yerel klasöre bakar.
+  Denenen şey: `publish: null` iken `--publish never` config'deki `null`'ı geçersiz
+  kılamıyordu ve manifest hiç yazılmıyordu.
+- **Yayınlanmış beslemeye karşı doğrulandı**: `v1.0.0` etiketi, `Novus-Setup-1.0.0.exe` ve
+  `latest.yml` bu depoda public release olarak yayımlandı. Sıfır profille açılan bir kabukta kartın
+  Depo alanı `Efe113/NovusPC` dolu gelir; "Yenilikleri denetle" `available: true` + sürüm notlarını
+  getirir. Aynı denetim manifest adresi (`latest.yml`) ile de yapıldı: iki kaynağın bildirdiği
+  özetler de makinede üretilen kurulum dosyasının baytlarıyla birebir tuttu.
 - **Paketlenmiş haliyle doğrulandı**: `release/win-unpacked/Novus.exe --selftest` **74/74**
   geçiyor (çıkış kodu 0). Paketlenmiş koşuda `packaging` kontrolü depo sözleşmesini değil
   **arşivin kendisini** denetler: asar içindeki manifestin sürümü `app.getVersion()` ile aynı,
@@ -997,11 +1021,15 @@ omni yer tutucusunun ve **yerel menünün** gerçekten çevrildiği, `document.d
 değerinin değiştiği, kartın yatay taşmadığı ve geri dönüşte her şeyin Türkçe olduğu okunur.
 **Güncelleme kartı** — bu süreçte ayağa kalkan bir `127.0.0.1` beslemesine karşı: manifest
 çözülür, `data-update-download` belirir, tıklanınca `start/progress/done` olaylarının geldiği,
-bayt sayacının doğru olduğu (`total` = paket boyutu), `sha512 doğru` yazısının kartta göründüğü,
+bayt sayacının doğru olduğu (`total` = paket boyutu), `sağlama doğrulandı` yazısının kartta göründüğü,
 kurulum butonunun onay işaretlenmeden **pasif** kaldığı ve son adım hiç tıklanmadan bırakılır;
-ana düzeydeki kontrol ise yerel klasör kaynağıyla ağsız denetimi, yanlış digest reddini, arşivin
-`not-executable` sayılmasını ve bozuk `.exe`nin `spawn` reason ile düşüşünü sınar. Gerçek bir
-GitHub indirmesi ve gerçek bir kurulum paketi **hiç çalıştırılmaz**.
+aynı sunucunun `sha256:<hex>` **etiketli** ikinci manifesti de indirilir — böylece GitHub'ın gerçek
+biçimi ağ üzerinden değil, yerel bir soket üzerinden de doğrulanmış olur (iki hash birlikte koşar).
+Ana düzeydeki kontrol ise yerel klasör kaynağıyla ağsız denetimi, yanlış digest reddini, etiketli
+sha256 bildiriminin **doğru algoritmayla** doğrulandığını, `md5:` gibi bilinmeyen bir etiketin
+geçmediğini, arşivin `not-executable` sayılmasını ve bozuk `.exe`nin `spawn` reason ile düşüşünü
+sınar. Gerçek bir GitHub indirmesi ve gerçek bir kurulum paketi **hiç çalıştırılmaz** — selftest
+ağdan bağımsız kalır; yayınlanmış beslemeye karşı denetim ayrı ve tek seferlik yapılır.
 1.0.0 kontrolleri: **paketleme sözleşmesi** — sürümün semver olduğu, derlenmiş arayüzün
 `dist/renderer/**/*` ile pakete girdiği, yükseltilmiş PowerShell betiğinin asar **dışında**
 bırakıldığı, çıktının `release/` klasörüne yazıldığı ve `.gitignore`'un `dist/`, `release/`,
