@@ -1,0 +1,11 @@
+node_modules/
+shots/
+*.log
+*.reg
+.DS_Store
+dist/
+out/
+# electron-builder output (`npm run dist`) — installers are artefacts, never sources.
+release/
+# scratch dir for throwaway investigation scripts; nothing under here is part of the product.
+.tmp/

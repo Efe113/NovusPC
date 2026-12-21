@@ -1,0 +1,643 @@
+'use strict';
+
+/**
+ * Embedded browsing via WebContentsView (BrowserView is deprecated/removed).
+ *
+ * The tab strip and address bar live in the app renderer; each page is a separate
+ * WebContentsView positioned inside the rectangle the renderer reports. Only the
+ * active view stays attached to the window, which avoids any z-order ambiguity and
+ * keeps inactive pages loaded (but detached) so switching back is instant.
+ *
+ * 0.8.0 adds tab tearing-off: the *same* view is re-parented into a plain BrowserWindow,
+ * so the page keeps its state, history and scroll position instead of reloading. The
+ * detached window carries its own keyboard shortcuts and right-click menu, and closing it
+ * closes the tab — pulling it back re-attaches the view to the Novus window.
+ *
+ * 1.0.0 adds the tab session: the strip (addresses, titles, order, which one was active) and
+ * the window rectangle are written back to the store on every change and reopened at boot.
+ * Restored tabs keep their address in the strip but only load the page when they are looked at,
+ * so reopening a session of eight tabs costs one request instead of eight.
+ */
+
+const { WebContentsView, BrowserWindow, Menu, screen } = require('electron');
+const lang = require('./lang');
+const store = require('./store');
+
+const TAB_LIMIT = 12;
+/** Addresses that may come back on their own; anything else is dropped at restore time. */
+const RESTORABLE = /^(https?:\/\/|about:blank$)/i;
+
+/* `--selftest` and `--shot=` must not flash extra windows on the user's screen; the
+   tear-off still happens, it just stays hidden so only the strip badge is photographed. */
+function isQuiet() {
+  return process.argv.includes('--selftest') || process.argv.some((arg) => arg.startsWith('--shot='));
+}
+
+class TabManager {
+  constructor(getWindow, emit) {
+    this.getWindow = getWindow;
+    this.emit = emit;
+    this.tabs = new Map();
+    this.order = [];
+    this.activeId = null;
+    this.bounds = { x: 0, y: 0, width: 0, height: 0 };
+    this.seq = 0;
+    this.attached = null;
+    /** tabId → BrowserWindow for every torn-off tab (0.8.0). */
+    this.detached = new Map();
+    /** Most recently torn-off tab, so Ctrl+Shift+D can undo itself (0.9.0). */
+    this.lastDetached = null;
+    /** Set by the boot code (src/main/index.js) so torn-off windows get the Novus icon. */
+    this.windowIcon = undefined;
+    /** Quit path: a destroyed tear-off window must not start closing tabs any more. */
+    this.disposed = false;
+    /** True while the saved strip is being rebuilt: suppresses the deferred loads. */
+    this.restoring = false;
+    this.sessionTimer = null;
+  }
+
+  snapshot() {
+    return {
+      activeId: this.activeId,
+      /* Whether a page is currently parented into the window. DOM overlays (popups, the
+         fullscreen peek rail) have to detach the view to be visible at all. */
+      attached: Boolean(this.attached),
+      tabs: this.order
+        .map((id) => this.tabs.get(id))
+        .filter(Boolean)
+        .map((tab) => ({
+          id: tab.id,
+          title: tab.title,
+          url: tab.url,
+          favicon: tab.favicon,
+          loading: tab.view.webContents.isLoading(),
+          crashed: tab.crashed,
+          detached: this.detached.has(tab.id),
+          canGoBack: tab.view.webContents.canGoBack(),
+          canGoForward: tab.view.webContents.canGoForward(),
+        })),
+    };
+  }
+
+  #sync() {
+    this.#scheduleSession();
+    this.emit('tabs:changed', this.snapshot());
+  }
+
+  /* ------------------------------------------------------ tab session (1.0.0) */
+
+  /**
+   * What has to come back. Titles are kept so the strip is readable before a restored page has
+   * loaded; `detached` is deliberately not restored — a window appearing on its own at boot is
+   * a surprise, and the tab itself lands in the strip either way.
+   */
+  sessionSnapshot() {
+    const index = this.order.indexOf(this.activeId);
+    return {
+      tabs: this.order
+        .map((id) => this.tabs.get(id))
+        .filter(Boolean)
+        .slice(0, TAB_LIMIT)
+        .map((tab) => ({ url: tab.url || 'about:blank', title: tab.title || '' })),
+      active: Math.max(0, index),
+      at: Date.now(),
+    };
+  }
+
+  /**
+   * Strip changes arrive in bursts (title, favicon, url, loading for one navigation), and each
+   * one would otherwise rewrite the whole store file — so the write is coalesced.
+   */
+  #scheduleSession() {
+    if (isQuiet() || this.disposed || this.restoring) return;
+    if (store.get().settings.restoreSession === false) return;
+    if (this.sessionTimer) clearTimeout(this.sessionTimer);
+    this.sessionTimer = setTimeout(() => {
+      this.sessionTimer = null;
+      this.saveSessionNow();
+    }, 1200);
+    this.sessionTimer.unref?.();
+  }
+
+  /** Flush the pending write; `windowBox` records the rectangle to reopen at. */
+  saveSessionNow(windowBox = null) {
+    if (isQuiet() || this.disposed) return null;
+    if (this.sessionTimer) {
+      clearTimeout(this.sessionTimer);
+      this.sessionTimer = null;
+    }
+    if (store.get().settings.restoreSession === false) return null;
+    const snapshot = this.sessionSnapshot();
+    store.update((data) => {
+      data.session = { ...snapshot, window: windowBox ?? data.session?.window ?? null };
+    });
+    return snapshot;
+  }
+
+  /** Drop the saved strip (used when the user turns the preference off). */
+  clearSession() {
+    if (this.sessionTimer) {
+      clearTimeout(this.sessionTimer);
+      this.sessionTimer = null;
+    }
+    store.update((data) => { data.session = { tabs: [], active: 0, window: null, at: Date.now() }; });
+    return { ok: true };
+  }
+
+  /**
+   * Reopen the saved strip. Only the tab that was active is loaded during boot; the others keep
+   * their address in the strip and fetch the page the first time they are clicked.
+   * @returns {{ok: boolean, restored: number, activeId?: number, reason?: string}}
+   */
+  restoreSession() {
+    const saved = (Array.isArray(store.get().session?.tabs) ? store.get().session.tabs : [])
+      .map((entry) => ({ url: String(entry?.url ?? '').trim(), title: String(entry?.title ?? '').trim() }))
+      .filter((entry) => entry.url && RESTORABLE.test(entry.url))
+      .slice(0, TAB_LIMIT);
+    if (!saved.length) return { ok: false, reason: 'empty', restored: 0 };
+    const active = Math.min(Math.max(0, Number(store.get().session?.active) || 0), saved.length - 1);
+
+    const ids = [];
+    /* `restoring` stays up through the final activation, so the strip is rebuilt but no page is
+       fetched: Novus boots on the hub, and AppShell only calls `reattach()` (which is what lets
+       #makeActive load the tab) once the browser route is actually shown. Reopening eight tabs is
+       therefore free until the user looks at one of them. */
+    this.restoring = true;
+    try {
+      saved.forEach((entry) => {
+        const res = this.createTab(entry.url, { defer: true, title: entry.title });
+        if (res?.id != null) ids.push(res.id);
+      });
+      if (!ids.length) return { ok: false, reason: 'blocked', restored: 0 };
+      this.activate(ids[Math.min(active, ids.length - 1)]);
+    } finally {
+      this.restoring = false;
+    }
+    return { ok: true, restored: ids.length, activeId: this.activeId };
+  }
+
+  #makeActive(id) {
+    const win = this.getWindow();
+    const tab = this.tabs.get(id);
+    if (!win || !tab) return;
+    // A torn-off tab lives in its own window; the main window must not steal the view.
+    if (this.detached.has(id)) {
+      if (this.attached === id) this.attached = null;
+      this.#focusDetached(id);
+      return;
+    }
+    if (this.attached && this.attached !== id) {
+      const previous = this.tabs.get(this.attached);
+      if (previous) {
+        try {
+          win.contentView.removeChildView(previous.view);
+        } catch { /* already detached */ }
+      }
+    }
+    try {
+      win.contentView.addChildView(tab.view);
+    } catch { /* re-attaching an attached view throws */ }
+    tab.view.setBounds(this.bounds);
+    if (typeof tab.view.setBorderRadius === 'function') tab.view.setBorderRadius(10);
+    this.attached = id;
+    /* A restored tab holds its address until it is actually looked at; the page is fetched the
+       first time the tab becomes the visible one. `restoring` holds that back so reopening eight
+       tabs starts one request, not eight. */
+    if (tab.pendingUrl && !this.restoring) this.#flushPending(tab);
+  }
+
+  /** Start the load a restored tab deferred. */
+  #flushPending(tab) {
+    const pending = tab.pendingUrl;
+    tab.pendingUrl = '';
+    if (!pending) return;
+    tab.view.webContents.loadURL(pending).catch(() => {});
+  }
+
+  createTab(url = 'about:blank', options = {}) {
+    const win = this.getWindow();
+    if (!win) return null;
+    if (this.order.length >= TAB_LIMIT) {
+      return { error: lang.t('tab.limit', { limit: TAB_LIMIT }) ?? `En fazla ${TAB_LIMIT} sekme açılabilir. Önce bir sekme kapat.` };
+    }
+
+    const id = (this.seq += 1);
+    const view = new WebContentsView({
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        spellcheck: true,
+      },
+    });
+    const tab = { id, view, title: options.title || lang.t('tab.new'), url, favicon: '', crashed: false, pendingUrl: '' };
+    this.tabs.set(id, tab);
+    this.order.push(id);
+
+    const wc = view.webContents;
+    wc.setAudioMuted(false);
+
+    wc.on('page-title-updated', (_e, title) => {
+      tab.title = title;
+      // A torn-off tab shows its own title in its own title bar.
+      const child = this.detached.get(tab.id);
+      if (child && !child.isDestroyed()) child.setTitle(title || lang.t('tabmenu.title'));
+      this.#sync();
+    });
+    wc.on('page-favicon-updated', (_e, icons) => {
+      tab.favicon = icons?.[0] ?? '';
+      this.#sync();
+    });
+    wc.on('did-navigate', (_e, navUrl) => {
+      tab.url = navUrl;
+      this.#sync();
+    });
+    wc.on('did-navigate-in-page', (_e, navUrl, isMainFrame) => {
+      if (isMainFrame) tab.url = navUrl;
+      this.#sync();
+    });
+    wc.on('did-start-loading', () => this.#sync());
+    wc.on('did-stop-loading', () => this.#sync());
+    wc.on('render-process-gone', () => {
+      tab.crashed = true;
+      this.#sync();
+    });
+    // Popups (target=_blank, window.open) become Novus tabs instead of stray windows.
+    wc.setWindowOpenHandler(({ url: targetUrl }) => {
+      this.createTab(targetUrl, { activate: true });
+      return { action: 'deny' };
+    });
+
+    this.activeId = id;
+    this.#makeActive(id);
+    /* Assigned *after* the activation above: #makeActive is what consumes `pendingUrl`, so writing
+       it first would make the deferral load the page immediately anyway. */
+    if (options.defer && url && url !== 'about:blank') {
+      tab.pendingUrl = url;
+    } else if (url && url !== 'about:blank') {
+      wc.loadURL(url).catch(() => {});
+    }
+    this.#sync();
+    return { id };
+  }
+
+  activate(id) {
+    if (!this.tabs.has(id)) return null;
+    this.activeId = id;
+    this.#makeActive(id);
+    this.#sync();
+    return this.snapshot();
+  }
+
+  /** Open the same address in a fresh tab (context menu "yeni sekmede aç"). */
+  duplicate(id = this.activeId) {
+    const tab = this.tabs.get(id);
+    if (!tab) return { error: lang.t('tab.missing') };
+    const url = tab.url && tab.url !== 'about:blank' ? tab.url : 'about:blank';
+    return this.createTab(url, { activate: true });
+  }
+
+  /** Reorder the strip (drag & drop). Unknown ids are dropped, unlisted tabs keep their relative order at the end. */
+  reorder(ids) {
+    if (!Array.isArray(ids)) return { error: 'Sıra listesi gerekli' };
+    const wanted = [...new Set(ids)].filter((id) => this.tabs.has(id));
+    const rest = this.order.filter((id) => !wanted.includes(id));
+    this.order = [...wanted, ...rest];
+    this.#sync();
+    return this.snapshot();
+  }
+
+  /* --------------------------------------------------- tear-off windows (0.8.0) */
+
+  /** Test/UI accessor: the BrowserWindow a tab was torn off into, if any. */
+  detachedWindow(id) {
+    return this.detached.get(id) ?? null;
+  }
+
+  /** Test/UI accessor: the raw view, so a check can prove which window owns it now. */
+  viewOf(id) {
+    return this.tabs.get(id)?.view ?? null;
+  }
+
+  #fitTo(child, view) {
+    if (!child || child.isDestroyed()) return;
+    const box = child.getContentBounds();
+    try {
+      view.setBounds({ x: 0, y: 0, width: Math.max(0, box.width), height: Math.max(0, box.height) });
+    } catch { /* view already moved elsewhere */ }
+  }
+
+  #focusDetached(id) {
+    const child = this.detached.get(id);
+    if (!child || child.isDestroyed()) return;
+    // `--selftest` / `--shot=` never raises extra windows on the user's screen.
+    if (!isQuiet()) child.show();
+    child.focus();
+  }
+
+  /** Drop the per-detach listeners so a re-detach cannot stack a second set. */
+  #teardown(tab) {
+    if (typeof tab.teardown === 'function') tab.teardown();
+    tab.teardown = null;
+  }
+
+  /**
+   * Pull a tab into a independent window. The view is re-parented, never reloaded, so the
+   * page keeps its state. The window is placed on the display nearest to `point` (the
+   * cursor by default), which is what makes dragging a tab to a second monitor work.
+   */
+  detachToWindow(id = this.activeId, point = null) {
+    const tab = this.tabs.get(id);
+    if (!tab) return { error: lang.t('detach.notFound') };
+    if (this.detached.has(id)) return { error: lang.t('detach.already') };
+    const main = this.getWindow();
+    if (!main || main.isDestroyed()) return { error: lang.t('detach.noWindow') };
+
+    const anchor = Number.isFinite(point?.x) && Number.isFinite(point?.y) ? point : screen.getCursorScreenPoint();
+    const area = screen.getDisplayNearestPoint(anchor).workArea;
+    const width = Math.max(640, Math.round(area.width * 0.68));
+    const height = Math.max(460, Math.round(area.height * 0.74));
+    const child = new BrowserWindow({
+      x: Math.round(area.x + (area.width - width) / 2),
+      y: Math.round(area.y + (area.height - height) / 2),
+      width,
+      height,
+      minWidth: 480,
+      minHeight: 360,
+      show: false,
+      title: tab.title || 'Novus sekmesi',
+      icon: this.windowIcon,
+      backgroundColor: '#0b0f14',
+      autoHideMenuBar: true,
+    });
+
+    // Hand the view over: out of the main window, into the new one.
+    if (this.attached === id) {
+      try {
+        main.contentView.removeChildView(tab.view);
+      } catch { /* already detached */ }
+      this.attached = null;
+    }
+    this.detached.set(id, child);
+    try {
+      child.contentView.addChildView(tab.view);
+    } catch { /* window already gone */ }
+    this.#fitTo(child, tab.view);
+
+    const wc = tab.view.webContents;
+    const onResize = () => this.#fitTo(child, tab.view);
+    child.on('resize', onResize);
+    // The user closed the extra window: that is the tab being closed. `reattachToMain`
+    // and `close` delete the map entry first, so their own window teardown lands here as
+    // a no-op — otherwise pulling a tab back would immediately close it.
+    child.on('closed', () => {
+      if (this.detached.get(id) !== child) return;
+      this.detached.delete(id);
+      this.#teardown(tab);
+      if (!this.disposed && this.tabs.has(id)) this.close(id);
+    });
+
+    // Shortcuts the page would otherwise lose outside the Novus shell.
+    const onInput = (_event, input) => {
+      if (input.type !== 'keyDown' || !this.detached.has(id)) return;
+      const mod = input.control || input.meta;
+      if (mod && input.key.toLowerCase() === 'w') {
+        this.close(id);
+      } else if (input.key === 'F5') {
+        wc.reload();
+      } else if (input.alt && input.key === 'ArrowLeft' && wc.canGoBack()) {
+        wc.goBack();
+      } else if (input.alt && input.key === 'ArrowRight' && wc.canGoForward()) {
+        wc.goForward();
+      }
+    };
+    // A native menu, because the renderer's tab strip is not in this window.
+    const onMenu = () => {
+      Menu.buildFromTemplate([
+        { label: lang.t('tabmenu.back'), enabled: wc.canGoBack(), click: () => wc.goBack() },
+        { label: lang.t('tabmenu.forward'), enabled: wc.canGoForward(), click: () => wc.goForward() },
+        { label: lang.t('tabmenu.reload'), accelerator: 'F5', click: () => wc.reload() },
+        { type: 'separator' },
+        { label: lang.t('tabmenu.reattach'), click: () => this.reattachToMain(id) },
+        { label: lang.t('tabmenu.close'), click: () => this.close(id) },
+      ]).popup({ window: child });
+    };
+    wc.on('before-input-event', onInput);
+    wc.on('context-menu', onMenu);
+    tab.teardown = () => {
+      wc.removeListener('before-input-event', onInput);
+      wc.removeListener('context-menu', onMenu);
+    };
+
+    // Focus moved away from the torn-off tab: pick a neighbour for the main window.
+    if (this.activeId === id) {
+      const next = this.order.find((other) => other !== id && !this.detached.has(other));
+      this.activeId = next ?? null;
+      if (next != null) this.#makeActive(next);
+    }
+    if (!isQuiet()) child.show();
+    this.#sync();
+    return { ok: true, windowId: child.id, activeId: this.activeId };
+  }
+
+  /** Bring a torn-off tab back into the Novus window and close its extra window. */
+  reattachToMain(id = this.activeId) {
+    const tab = this.tabs.get(id);
+    if (!tab) return { error: lang.t('detach.notFound') };
+    const child = this.detached.get(id);
+    if (!child) return { error: lang.t('detach.notDetached') };
+    try {
+      child.contentView.removeChildView(tab.view);
+    } catch { /* already gone */ }
+    this.detached.delete(id);
+    this.#teardown(tab);
+    if (!child.isDestroyed()) child.close();
+    this.activeId = id;
+    this.#makeActive(id);
+    this.#sync();
+    if (this.lastDetached === id) this.lastDetached = null;
+    return { ok: true, ...this.snapshot() };
+  }
+
+  /**
+   * Ctrl+Shift+D (0.9.0): the keyboard-equivalent path for people who cannot drag a tab
+   * out with the mouse. Detaches the active tab, or pulls it back when it is already out.
+   *
+   * Detaching moves `activeId` to a neighbour, so the shortcut alone would create one extra
+   * window per press instead of undoing itself. `lastDetached` is the memory that makes the
+   * second press mean "come back".
+   */
+  toggleDetach(id = this.activeId) {
+    if (!this.order.length) return { error: lang.t('detach.none') };
+    const target = this.detached.has(id) ? id
+      : (this.lastDetached != null && this.detached.has(this.lastDetached) ? this.lastDetached : id);
+    if (this.detached.has(target)) {
+      const res = this.reattachToMain(target);
+      if (res?.error) return res;
+      return { ...res, detached: false, reattached: true, id: target };
+    }
+    const res = this.detachToWindow(target);
+    if (res?.error) return res;
+    this.lastDetached = target;
+    return { ...res, detached: true, reattached: false, id: target };
+  }
+
+  /** Quit path: torn-off windows must not keep the process alive. */
+  closeDetached() {
+    this.disposed = true;
+    for (const [id, child] of [...this.detached]) {
+      this.detached.delete(id);
+      try {
+        if (!child.isDestroyed()) child.destroy();
+      } catch { /* already gone */ }
+    }
+  }
+
+  close(id) {
+    const tab = this.tabs.get(id);
+    if (!tab) return this.snapshot();
+    // A torn-off tab is closed through its own window (the 'closed' handler is guarded
+    // by the map lookup above, so deleting the entry first stops the recursion).
+    const child = this.detached.get(id);
+    if (child) {
+      this.detached.delete(id);
+      try {
+        child.contentView.removeChildView(tab.view);
+      } catch { /* already gone */ }
+      this.#teardown(tab);
+      if (!child.isDestroyed()) child.close();
+    }
+    const win = this.getWindow();
+    if (win && this.attached === id) {
+      try {
+        win.contentView.removeChildView(tab.view);
+      } catch { /* ignore */ }
+      this.attached = null;
+    }
+    // Prefer the tab to the right of the closed one, so Ctrl+W feels predictable.
+    const index = this.order.indexOf(id);
+    const neighbour = this.order[index + 1] ?? this.order[index - 1] ?? null;
+    this.order = this.order.filter((x) => x !== id);
+    this.tabs.delete(id);
+    try {
+      tab.view.webContents.close();
+    } catch { /* ignore */ }
+
+    if (this.activeId === id) {
+      this.activeId = this.order.includes(neighbour) ? neighbour : (this.order[0] ?? null);
+      if (this.activeId != null) this.#makeActive(this.activeId);
+    }
+    this.#sync();
+    return this.snapshot();
+  }
+
+  #withActive(fn) {
+    const tab = this.tabs.get(this.activeId);
+    if (!tab) return null;
+    fn(tab);
+    return tab;
+  }
+
+  navigate(url, id = this.activeId) {
+    const tab = this.tabs.get(id);
+    if (!tab) return { ok: false, error: lang.t('tab.missing') };
+    tab.crashed = false;
+    // An explicit address beats the one the session restore parked.
+    tab.pendingUrl = '';
+    tab.view.webContents.loadURL(url).catch((err) => {
+      this.emit('tabs:error', { id: tab.id, message: err.message });
+    });
+    return { ok: true };
+  }
+
+  back() {
+    const tab = this.#withActive((t) => t.view.webContents.goBack());
+    return Boolean(tab);
+  }
+
+  forward() {
+    const tab = this.#withActive((t) => t.view.webContents.goForward());
+    return Boolean(tab);
+  }
+
+  reload() {
+    const tab = this.#withActive((t) => t.view.webContents.reload());
+    return Boolean(tab);
+  }
+
+  stop() {
+    const tab = this.#withActive((t) => t.view.webContents.stop());
+    return Boolean(tab);
+  }
+
+  zoom(direction) {
+    const tab = this.#withActive((t) => {
+      const current = t.view.webContents.getZoomFactor();
+      const next = Math.min(3, Math.max(0.5, current + direction * 0.1));
+      t.view.webContents.setZoomFactor(Number(next.toFixed(2)));
+    });
+    return Boolean(tab);
+  }
+
+  activeUrl() {
+    return this.tabs.get(this.activeId)?.url ?? '';
+  }
+
+  /** Renderer reports the DIP rectangle that the page area should occupy. */
+  setBounds(bounds) {
+    const next = {
+      x: Math.round(Number(bounds?.x) || 0),
+      y: Math.round(Number(bounds?.y) || 0),
+      width: Math.max(0, Math.round(Number(bounds?.width) || 0)),
+      height: Math.max(0, Math.round(Number(bounds?.height) || 0)),
+    };
+    this.bounds = next;
+    const tab = this.tabs.get(this.attached ?? this.activeId);
+    if (tab) tab.view.setBounds(next);
+    return next;
+  }
+
+  /** Called when the user leaves the Browser page: detach pages, keep them loaded. */
+  detach() {
+    const win = this.getWindow();
+    if (!win || !this.attached) return;
+    const tab = this.tabs.get(this.attached);
+    if (tab) {
+      try {
+        win.contentView.removeChildView(tab.view);
+      } catch { /* ignore */ }
+    }
+    this.attached = null;
+  }
+
+  reattach() {
+    if (this.activeId != null) this.#makeActive(this.activeId);
+  }
+
+  disposeAll() {
+    for (const id of [...this.order]) this.close(id);
+  }
+}
+
+/**
+ * Where the window should reopen (1.0.0). The saved rectangle is dropped when it no longer sits
+ * on a screen — a docked laptop or an unplugged monitor must not reopen Novus off-screen, where
+ * the only way back is the window menu.
+ * @returns {{x:number,y:number,width:number,height:number,maximized:boolean}|null}
+ */
+function savedWindowBounds() {
+  const box = store.get().session?.window;
+  if (!box || !Number.isFinite(box.x) || !Number.isFinite(box.y)) return null;
+  const width = Math.max(1000, Number(box.width) || 1340);
+  const height = Math.max(640, Number(box.height) || 880);
+  const onScreen = screen.getAllDisplays().some((display) => {
+    const area = display.workArea;
+    /* Only a corner has to be reachable; a window dragged mostly off the edge still counts. */
+    return box.x + 160 > area.x && box.x < area.x + area.width - 160
+      && box.y + 40 > area.y && box.y < area.y + area.height - 40;
+  });
+  if (!onScreen) return null;
+  return { x: Math.round(box.x), y: Math.round(box.y), width, height, maximized: Boolean(box.maximized) };
+}
+
+module.exports = { TabManager, TAB_LIMIT, savedWindowBounds };

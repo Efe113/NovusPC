@@ -1,0 +1,129 @@
+{
+  "name": "novus",
+  "productName": "Novus",
+  "version": "1.0.0",
+  "description": "Novus: Windows kontrol merkezi - link hub, tarayici secimi, coklu arama, performans ve Novus Stream entegrasyonu",
+  "main": "src/main/index.js",
+  "author": "Novus",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Efe113/NovusPC.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Efe113/NovusPC/issues"
+  },
+  "homepage": "https://github.com/Efe113/NovusPC#readme",
+  "private": true,
+  "scripts": {
+    "build:renderer": "vite build",
+    "watch:renderer": "vite build --watch",
+    "dev:renderer": "vite",
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "dev:live": "electron . --dev --server=http://localhost:5199",
+    "selftest": "electron . --selftest",
+    "shot": "node scripts/shots.cjs",
+    "icon": "electron scripts/make-icon.cjs",
+    "check:icons": "node scripts/check-icons.cjs",
+    "check:i18n": "node scripts/check-i18n.cjs",
+    "check:dist": "node scripts/check-dist.cjs",
+    "dist": "npm run build:renderer && electron-builder --win nsis --publish never && npm run check:dist",
+    "dist:portable": "npm run build:renderer && electron-builder --win portable --publish never && npm run check:dist",
+    "dist:dir": "npm run build:renderer && electron-builder --dir --publish never && npm run check:dist",
+    "dist:publish": "npm run build:renderer && electron-builder --win nsis --publish always && npm run check:dist"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^38.0.0",
+    "electron-builder": "^26.18.0",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.4"
+  },
+  "dependencies": {
+    "@radix-ui/react-avatar": "^1.3.5",
+    "@radix-ui/react-checkbox": "^1.4.6",
+    "@radix-ui/react-dialog": "^1.3.6",
+    "@radix-ui/react-label": "^2.1.21",
+    "@radix-ui/react-progress": "^1.2.5",
+    "@radix-ui/react-scroll-area": "^1.4.5",
+    "@radix-ui/react-select": "^2.5.1",
+    "@radix-ui/react-separator": "^1.2.4",
+    "@radix-ui/react-slot": "^1.5.4",
+    "@radix-ui/react-switch": "^1.4.6",
+    "@radix-ui/react-tabs": "^1.2.6",
+    "@radix-ui/react-tooltip": "^1.5.1",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "framer-motion": "^15.0.3",
+    "lucide-react": "^1.94.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "simple-icons": "^16.41.0",
+    "sonner": "^2.0.8",
+    "tailwind-merge": "^3.7.3"
+  },
+  "build": {
+    "appId": "com.novus.control",
+    "productName": "Novus",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "asar": true,
+    "asarUnpack": [
+      "src/main/win/**"
+    ],
+    "files": [
+      "src/**/*",
+      "dist/renderer/**/*",
+      "build/*.png",
+      "package.json",
+      "!src/**/*.map",
+      "!node_modules/**"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "signtoolOptions": {
+        "timeStampServer": "http://timestamp.digicert.com",
+        "rfc3161TimeStampServer": "http://timestamp.digicert.com"
+      },
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Novus",
+      "uninstallDisplayName": "Novus",
+      "artifactName": "Novus-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "Novus-Portable-${version}.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Efe113",
+        "repo": "NovusPC",
+        "releaseType": "release"
+      }
+    ]
+  }
+}

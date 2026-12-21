@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="Novus Stream">
+  <!--
+    MERİDYEN marka işareti · TEK RENK sürüm (currentColor).
+
+    48 birim ızgara, merkez 24/24:
+      · meridyen çemberi: r 14,4 · kontur 3,0 · kuzeydoğuda 36° açıklık
+        (açıklık -70° ± 18°; yay -52° → 272° yönünde 324° süpürür, uçlar
+        yuvarlak kenarlı).
+      · düğüm: (28,93 / 10,47) merkezli r 3,7 DOLU disk — çemberin
+        açıklığına oturan boncuk, eksenin kuzey işareti.
+      · meridyen çizgisi: rx 5,8 · ry 10,8 elips, +20° eğik (eksen eğimi),
+        kontur 2,8. Uzun ekseni düğümün yönüne bakar: çizgi boncuğa bağlanır.
+
+    NEDEN currentColor: yüzey jetonları (--ink-*, --accent) tema şemasıyla
+    döner; `fill="url(#…)"` şemayı okuyamaz. `<img src="…svg">` ayrıca
+    currentColor'u MİRAS ALAMAZ — arayüzde işaret bu yüzden satır içi
+    vektör çiziliyor (components/account/BrandMark.tsx).
+
+    16 px OKUNURLUĞU: konturlar 1,00 / 0,93 px, boncuk 2,47 px, açıklık
+    0,60 px. Raster kademelerinde kontur optik olarak kalınlaştırılır
+    (bkz. meridyen-16.png).
+  -->
+  <g fill="none" stroke="currentColor" stroke-linecap="round">
+    <path d="M32.866 12.653A14.4 14.4 0 1 1 24.503 9.609" stroke-width="3" />
+    <ellipse cx="24" cy="24" rx="5.8" ry="10.8" stroke-width="2.8" transform="rotate(20 24 24)" />
+  </g>
+  <circle cx="28.925" cy="10.468" r="3.7" fill="currentColor" />
+</svg>

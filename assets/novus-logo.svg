@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="256" height="256" role="img" aria-label="Novus">
+  <defs>
+    <linearGradient id="novusPlate" x1="5" y1="45" x2="43" y2="3" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4f33e8"/>
+      <stop offset="0.42" stop-color="#9333ea"/>
+      <stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+  </defs>
+  <rect x="1.6" y="1.6" width="44.8" height="44.8" rx="13.4" fill="url(#novusPlate)"/>
+  <rect x="1.6" y="1.6" width="44.8" height="44.8" rx="13.4" fill="none" stroke="#fff" stroke-opacity="0.24" stroke-width="1.4"/>
+  <path d="M14.6 34.6V15.1c0-1.1 1.4-1.7 2.2-.9l15.2 15.4c.8.8.2 2.1-.9 2.1" fill="none" stroke="#fff" stroke-opacity="0.35" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M14.6 34.6V15.1c0-1.1 1.4-1.7 2.2-.9l15.2 15.4c.8.8.2 2.1-.9 2.1" fill="none" stroke="#fff" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M33.4 13.4V22" fill="none" stroke="#fff" stroke-width="4.4" stroke-linecap="round"/>
+  <circle cx="33.4" cy="13.4" r="3.1" fill="#e9fbff"/>
+</svg>

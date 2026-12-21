@@ -1,0 +1,214 @@
+'use strict';
+
+/**
+ * Single JSON document persisted under %APPDATA%/Novus. Writes are atomic
+ * (tmp file + rename) so a crash mid-save can never leave a truncated file.
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { app } = require('electron');
+const { DEFAULT_ENGINES } = require('./engines');
+
+const FILE_NAME = 'novus-data.json';
+/* The product used to be PCperform. Saved links must survive the rename, so the
+   first launch under the new name imports the old document instead of seeding. */
+const LEGACY = { dir: 'PCperform', file: 'pcperform-data.json' };
+
+function starterLinks() {
+  const now = Date.now();
+  return [
+    { title: 'YouTube', url: 'https://www.youtube.com', group: 'Medya', favorite: true },
+    { title: 'GitHub', url: 'https://github.com', group: 'Kod', favorite: true },
+    { title: 'Stack Overflow', url: 'https://stackoverflow.com', group: 'Kod', favorite: false },
+    { title: 'Wikipedia', url: 'https://tr.wikipedia.org', group: 'Bilgi', favorite: false },
+    { title: 'Discord', url: 'https://discord.com/app', group: 'İletişim', favorite: true },
+  ].map((link, index) => ({
+    id: `seed-${index + 1}`,
+    browserId: null,
+    mode: 'normal',
+    tags: [],
+    order: index,
+    openCount: 0,
+    createdAt: now,
+    lastOpenedAt: 0,
+    ...link,
+  }));
+}
+
+function defaults() {
+  return {
+    version: 1,
+    settings: {
+      theme: 'dark',
+      openMode: 'normal',
+      defaultBrowserOverride: null,
+      clickOpensEmbedded: false,
+      searchPreset: 'fast',
+      tabHome: 'https://www.google.com',
+      staggerMs: 120,
+      lastQuery: '',
+      // Palette ids, most recent first (max 8). Written by the command palette.
+      recentCommands: [],
+      // Omni box history, most recent first (max 6). Feeds the suggestion panel.
+      recentQueries: [],
+      // How the embedded tab strip is drawn: pills | chrome | compact | vertical | switcher.
+      tabLayout: 'pills',
+      // Shell preferences so a small screen can still show the pages.
+      sidebarCollapsed: false,
+      hubView: 'grid',
+      // App launcher favourites (src/main/apps.js ids), most recently starred first.
+      launchFavorites: [],
+      // Close button parks the window in the notification area (src/main/tray.js, 0.8.0).
+      closeToTray: true,
+      // The scheduled weekly run also exports a Markdown system report (src/main/schedule.js).
+      weeklyReport: true,
+      // Interface language (src/shared/locales, 0.9.0). `langAsked` gates the first-run question.
+      lang: 'tr',
+      langAsked: false,
+      /* Where to look for a new release (src/main/update.js). Only the repository is pre-filled:
+         it is the product's own public feed, and the card never asks for it. `updateUrl` and
+         `updateDir` stay empty on purpose — both outrank the repo in pickSource(), so a leftover
+         value there would hide the real feed. Nothing checks on its own; a request happens only
+         when the user presses "Yenilikleri denetle". */
+      updateUrl: '',
+      updateRepo: 'Efe113/NovusPC',
+      updateDir: '',
+      updateChannel: 'stable',
+      // Re-armed on every install attempt; the installer is never run without an explicit tick.
+      updateArmed: false,
+      // 1.0.0: open tabs + window geometry survive a restart (src/main/tabs.js).
+      restoreSession: true,
+    },
+    engines: DEFAULT_ENGINES.map((engine) => ({ ...engine })),
+    links: starterLinks(),
+    // Last handful of junk-clean runs (src/main/cleaner.js), newest first.
+    cleanLog: [],
+    // Deep-search archive (src/main/ipc.js search:run), newest first, max 30.
+    searchLog: [],
+    // Game profiles + their activation log (src/main/profiles.js, 0.6.0).
+    profiles: [],
+    profileLog: [],
+    // Scheduled cleanup runs (src/main/schedule.js, 0.6.0), newest first, max 10.
+    scheduleLog: [],
+    // Last "Novus is still in the tray" balloon (src/main/tray.js), so it cannot nag.
+    trayHintAt: 0,
+    /* Open tabs and the window rectangle, written by src/main/tabs.js on every strip change and
+       read back at boot. Kept out of `settings` because it is machine state, not a preference:
+       a backup must not reopen another person's tabs. */
+    session: { tabs: [], active: 0, window: null, at: 0 },
+    /* Installer the user asked Novus to run *after* it closes (src/main/update.js, 1.0.0).
+       Empty `file` means nothing is queued. */
+    pendingInstall: { file: '', version: '', at: 0 },
+  };
+}
+
+class Store {
+  constructor() {
+    this.data = defaults();
+    this.loaded = false;
+  }
+
+  /** Resolved on use: --selftest replaces the userData dir after this module loads. */
+  get file() {
+    return path.join(app.getPath('userData'), FILE_NAME);
+  }
+
+  legacyFile() {
+    return path.join(app.getPath('appData'), LEGACY.dir, LEGACY.file);
+  }
+
+  /** @returns {string|null} the legacy document that was imported, if any. */
+  importLegacy() {
+    try {
+      const source = this.legacyFile();
+      if (!fs.existsSync(source)) return null;
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      fs.copyFileSync(source, this.file);
+      // Leave the original in place: reverting to the old build must still work.
+      return source;
+    } catch {
+      return null;
+    }
+  }
+
+  load() {
+    if (this.loaded) return this.data;
+    // The self test runs in a temp profile and must never read the user's links.
+    if (!fs.existsSync(this.file) && !process.argv.includes('--selftest')) this.importLegacy();
+    try {
+      const raw = fs.readFileSync(this.file, 'utf8');
+      const parsed = JSON.parse(raw);
+      const base = defaults();
+      this.data = {
+        ...base,
+        ...parsed,
+        settings: { ...base.settings, ...(parsed.settings ?? {}) },
+        // Engines are reconciled by id so new built-in engines appear after updates.
+        engines: base.engines.map((engine) => {
+          const saved = (parsed.engines ?? []).find((e) => e.id === engine.id);
+          return saved ? { ...engine, ...saved } : engine;
+        }).concat((parsed.engines ?? []).filter((e) => !base.engines.some((b) => b.id === e.id))),
+        links: Array.isArray(parsed.links) ? parsed.links : base.links,
+        /* Both are read field by field after a restore, so a half-written object from an older
+           build must not arrive with missing keys. */
+        session: { ...base.session, ...(parsed.session ?? {}) },
+        pendingInstall: { ...base.pendingInstall, ...(parsed.pendingInstall ?? {}) },
+      };
+    } catch (err) {
+      if (err.code !== 'ENOENT') {
+        // Keep a copy of the unreadable file instead of silently destroying it.
+        try {
+          fs.copyFileSync(this.file, `${this.file}.corrupt-${Date.now()}`);
+        } catch { /* ignore */ }
+      }
+      this.data = defaults();
+      this.save();
+    }
+    this.loaded = true;
+    return this.data;
+  }
+
+  save() {
+    const tmp = `${this.file}.tmp`;
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), 'utf8');
+    fs.renameSync(tmp, this.file);
+  }
+
+  get() {
+    return this.load();
+  }
+
+  /**
+   * @param {(data: object) => void|object} mutator return value is ignored; mutate in place
+   * @returns {object} the persisted snapshot
+   */
+  update(mutator) {
+    const data = this.load();
+    mutator(data);
+    this.save();
+    return data;
+  }
+
+  setSettings(patch) {
+    return this.update((data) => {
+      Object.assign(data.settings, patch);
+    }).settings;
+  }
+
+  /**
+   * The shipped settings of a first launch. Read-only: a test that compares the live profile
+   * against `get()` proves nothing about what a new machine would actually start with.
+   * @returns {object}
+   */
+  defaultSettings() {
+    return defaults().settings;
+  }
+
+  nextId(prefix = 'id') {
+    return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  }
+}
+
+module.exports = new Store();

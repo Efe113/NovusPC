@@ -1,0 +1,220 @@
+'use strict';
+
+/** Sandboxed bridge: the renderer only ever sees these named methods. */
+
+const { contextBridge, ipcRenderer } = require('electron');
+
+const on = (channel) => (callback) => {
+  const listener = (_event, payload) => callback(payload);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+};
+
+const bridge = {
+  data: {
+    get: () => ipcRenderer.invoke('data:get'),
+  },
+
+  settings: {
+    set: (patch) => ipcRenderer.invoke('settings:set', patch),
+  },
+
+  browsers: {
+    list: () => ipcRenderer.invoke('browsers:list'),
+    rescan: () => ipcRenderer.invoke('browsers:rescan'),
+  },
+
+  links: {
+    add: (payload) => ipcRenderer.invoke('links:add', payload),
+    update: (id, patch) => ipcRenderer.invoke('links:update', { id, patch }),
+    remove: (id) => ipcRenderer.invoke('links:remove', { id }),
+    favorite: (id) => ipcRenderer.invoke('links:favorite', { id }),
+    reorder: (ids) => ipcRenderer.invoke('links:reorder', { ids }),
+    open: (payload) => ipcRenderer.invoke('links:open', payload),
+    openIn: (id, browserId) => ipcRenderer.invoke('links:openIn', { id, browserId }),
+    groups: () => ipcRenderer.invoke('links:groups'),
+  },
+
+  search: {
+    run: (payload) => ipcRenderer.invoke('search:run', payload),
+    preview: (query, engineIds, options) => ipcRenderer.invoke('search:preview', { query, engineIds, ...(options ?? {}) }),
+  },
+
+  engines: {
+    reset: () => ipcRenderer.invoke('engines:reset'),
+    upsert: (engine) => ipcRenderer.invoke('engines:upsert', engine),
+    remove: (id) => ipcRenderer.invoke('engines:remove', { id }),
+  },
+
+  tabs: {
+    create: (url) => ipcRenderer.invoke('tabs:create', { url }),
+    activate: (id) => ipcRenderer.invoke('tabs:activate', { id }),
+    duplicate: (id) => ipcRenderer.invoke('tabs:duplicate', { id }),
+    reorder: (ids) => ipcRenderer.invoke('tabs:reorder', { ids }),
+    close: (id) => ipcRenderer.invoke('tabs:close', { id }),
+    navigate: (url, id) => ipcRenderer.invoke('tabs:navigate', { url, id }),
+    back: () => ipcRenderer.invoke('tabs:back'),
+    forward: () => ipcRenderer.invoke('tabs:forward'),
+    reload: () => ipcRenderer.invoke('tabs:reload'),
+    stop: () => ipcRenderer.invoke('tabs:stop'),
+    zoom: (direction) => ipcRenderer.invoke('tabs:zoom', { direction }),
+    setBounds: (bounds) => ipcRenderer.invoke('tabs:bounds', bounds),
+    detach: () => ipcRenderer.invoke('tabs:detach'),
+    reattach: () => ipcRenderer.invoke('tabs:reattach'),
+    list: () => ipcRenderer.invoke('tabs:list'),
+    /* 1.0.0: kaydedilmiş sekme oturumunu sil (Ayarlar → Sekme oturumu). */
+    clearSession: () => ipcRenderer.invoke('tabs:clearSession'),
+    sendToBrowser: (id, browserId) => ipcRenderer.invoke('tabs:sendToBrowser', { id, browserId }),
+    /* 0.8.0 tab tearing: `point` is where the drop happened, so the new window opens on
+       that monitor instead of always on the primary one. */
+    detachToWindow: (id, point) => ipcRenderer.invoke('tabs:detachToWindow', { id, point }),
+    reattachToMain: (id) => ipcRenderer.invoke('tabs:reattachToMain', { id }),
+    /* 0.9.0: the keyboard-only tear-off path (Ctrl+Shift+D). */
+    toggleDetach: () => ipcRenderer.invoke('tabs:toggleDetach'),
+    onChanged: on('tabs:changed'),
+    onError: on('tabs:error'),
+  },
+
+  boost: {
+    junk: () => ipcRenderer.invoke('boost:junk'),
+    startup: () => ipcRenderer.invoke('boost:startup'),
+    stats: () => ipcRenderer.invoke('boost:stats'),
+    readout: () => ipcRenderer.invoke('boost:readout'),
+  },
+
+  /** Başlangıç yöneticisi: listele, devre dışı bırak / geri aç (yedekli). */
+  startup: {
+    list: () => ipcRenderer.invoke('startup:list'),
+    toggle: (id, enabled) => ipcRenderer.invoke('startup:toggle', { id, enabled }),
+  },
+
+  /** Süreç yöneticisi + oyun hızlandırma anahtarları. */
+  procs: {
+    list: () => ipcRenderer.invoke('procs:list'),
+    priority: (pid, level) => ipcRenderer.invoke('procs:priority', { pid, level }),
+    kill: (pid, confirm) => ipcRenderer.invoke('procs:kill', { pid, confirm }),
+    setToggle: (key, value, confirm) => ipcRenderer.invoke('procs:setToggle', { key, value, confirm }),
+  },
+
+  /** Uygulama ve oyun başlatıcı (Başlat menüsü + Steam). */
+  apps: {
+    scan: (force = false) => ipcRenderer.invoke('apps:scan', { force: Boolean(force) }),
+    open: (id) => ipcRenderer.invoke('apps:open', { id }),
+    games: () => ipcRenderer.invoke('apps:games'),
+  },
+
+  /** Disk alanı haritası (0.6.0): sürücüler, klasör taraması, klasör seçici. */
+  disk: {
+    drives: () => ipcRenderer.invoke('disk:drives'),
+    scan: (path, options = {}) => ipcRenderer.invoke('disk:scan', { path, ...options }),
+    pick: () => ipcRenderer.invoke('disk:pick'),
+    health: () => ipcRenderer.invoke('disk:health'),
+  },
+
+  /** Grafik sürücüsü algılama (0.6.0) + çevrimiçi denetim (0.7.0). */
+  gpu: {
+    detect: () => ipcRenderer.invoke('gpu:detect'),
+    online: (card) => ipcRenderer.invoke('gpu:online', { gpu: card }),
+  },
+
+  /** Oyun profilleri (0.6.0): kural kaydet, listele, şimdi uygula; 0.7.0 otomatik algılama. */
+  profiles: {
+    list: () => ipcRenderer.invoke('profiles:list'),
+    save: (profile) => ipcRenderer.invoke('profiles:save', { profile }),
+    remove: (id) => ipcRenderer.invoke('profiles:remove', { id }),
+    apply: (id, confirm) => ipcRenderer.invoke('profiles:apply', { id, confirm }),
+    status: () => ipcRenderer.invoke('profiles:status'),
+    detect: () => ipcRenderer.invoke('profiles:detect'),
+  },
+
+  /** Ağ teşhisi + donanım sağlığı (0.7.0). */
+  net: {
+    ping: (host, count) => ipcRenderer.invoke('net:ping', { host, count }),
+    trace: (host, maxHops) => ipcRenderer.invoke('net:trace', { host, maxHops }),
+  },
+
+  /** Yedek taşıma ve sistem raporu (0.7.0). */
+  backup: {
+    export: (file) => ipcRenderer.invoke('backup:export', { file }),
+    import: (file) => ipcRenderer.invoke('backup:import', { file }),
+  },
+
+  report: {
+    export: (file) => ipcRenderer.invoke('report:export', { file }),
+    /* Silent weekly-style export into userData/reports (0.8.0). */
+    auto: () => ipcRenderer.invoke('report:auto'),
+  },
+
+  /** Sistem tepsisi (0.8.0): tepside bekleme ayarı ve pencereyi tepsiye küçültme. */
+  tray: {
+    status: () => ipcRenderer.invoke('tray:status'),
+    hide: () => ipcRenderer.invoke('tray:hide'),
+  },
+
+  /** Pencere durumu: tarayıcı tam ekranı (0.7.0). */
+  win: {
+    setFullscreen: (on) => ipcRenderer.invoke('window:fullscreen', { on }),
+    isFullscreen: () => ipcRenderer.invoke('window:isFullscreen'),
+    onFullscreen: on('novus:fullscreen'),
+  },
+
+  /** Zamanlanmış temizlik (0.6.0): haftalık görev + anında çalıştırma. */
+  schedule: {
+    status: () => ipcRenderer.invoke('schedule:status'),
+    install: (payload) => ipcRenderer.invoke('schedule:install', payload),
+    remove: () => ipcRenderer.invoke('schedule:remove'),
+    runNow: (confirm) => ipcRenderer.invoke('schedule:runNow', { confirm }),
+  },
+
+  /** Junk cleaner: ids in, a confirmed delete request out. Never paths. */
+  cleaner: {
+    clean: (payload) => ipcRenderer.invoke('cleaner:clean', payload),
+    elevate: (payload) => ipcRenderer.invoke('cleaner:elevate', payload),
+    history: () => ipcRenderer.invoke('cleaner:history'),
+    onProgress: on('cleaner:progress'),
+  },
+
+  /** Novus Stream companion: detect → version → launch. */
+  stream: {
+    status: () => ipcRenderer.invoke('stream:status'),
+    rescan: () => ipcRenderer.invoke('stream:rescan'),
+    checkUpdate: () => ipcRenderer.invoke('stream:checkUpdate'),
+    launch: (args) => ipcRenderer.invoke('stream:launch', args),
+    focus: () => ipcRenderer.invoke('stream:focus'),
+    restart: () => ipcRenderer.invoke('stream:restart'),
+    reveal: () => ipcRenderer.invoke('stream:reveal'),
+    openChannel: (channel, version) => ipcRenderer.invoke('stream:openChannel', { channel, version }),
+  },
+
+  /** Uygulama güncellemesi (0.9.0): denetle → indir → onaylayarak kur. */
+  update: {
+    status: () => ipcRenderer.invoke('update:status'),
+    check: () => ipcRenderer.invoke('update:check'),
+    download: () => ipcRenderer.invoke('update:download'),
+    stop: () => ipcRenderer.invoke('update:stop'),
+    /* `when`: 'now' | 'quit' (1.0.0). Boş bırakılırsa ana süreç kurulumun nerede yapılabileceğini
+       bilir: paketlenmiş sürümde paket çalışırken üstüne yazamaz, bu yüzden kapanışa alınır. */
+    install: (confirm, when) => ipcRenderer.invoke('update:install', { confirm, when }),
+    pending: () => ipcRenderer.invoke('update:pending'),
+    cancelQueue: () => ipcRenderer.invoke('update:cancelQueue'),
+    /* Kuyruğa al ve hemen kapan — kurulum kapanışta kendiliğinden başlar. */
+    quitAndInstall: (confirm) => ipcRenderer.invoke('update:quitAndInstall', { confirm }),
+    reveal: () => ipcRenderer.invoke('update:reveal'),
+    onProgress: on('update:progress'),
+  },
+
+  sys: {
+    openExternal: (url) => ipcRenderer.invoke('sys:openExternal', { url }),
+    openUrl: (url, options = {}) => ipcRenderer.invoke('sys:openUrl', { url, ...options }),
+    revealPath: (target) => ipcRenderer.invoke('sys:revealPath', { path: target }),
+    setAutostart: (enabled) => ipcRenderer.invoke('sys:setAutostart', { enabled }),
+    autostart: () => ipcRenderer.invoke('sys:autostart'),
+    pickFile: () => ipcRenderer.invoke('sys:pickFile'),
+    pickFolder: () => ipcRenderer.invoke('sys:pickFolder'),
+    info: () => ipcRenderer.invoke('sys:info'),
+  },
+
+  onMenu: on('menu:invoke'),
+};
+
+contextBridge.exposeInMainWorld('novus', bridge);

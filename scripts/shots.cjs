@@ -1,0 +1,129 @@
+'use strict';
+
+/**
+ * Screenshot harness: `npm run shot [page...]`
+ *
+ * Boots the app once per page with --page=<id> and --shot=<file>, so the images are the
+ * real rendered UI (including embedded tabs) rather than a mocked DOM.
+ */
+
+const path = require('node:path');
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+
+const electronBin = require('electron'); // from plain node this resolves to the exe path
+const ROOT = path.join(__dirname, '..');
+// 'palette' is not a route: it shoots the hub with the command palette open.
+// 'omni' and 'list' are variants of the hub shot (suggestion panel / row view).
+const ALL = ['hub', 'browser', 'search', 'stream', 'boost', 'disk', 'launcher', 'icons', 'settings', 'palette'];
+const OVERLAYS = {
+  palette: { route: 'hub', ui: ['--ui=palette'], set: [] },
+  omni: { route: 'hub', ui: ['--ui=omni'], set: [] },
+  list: { route: 'hub', ui: [], set: ['--set=hubView=list'] },
+  // The dropdown shot is the proof that a popup is not swallowed by the native tab view.
+  dropdown: { route: 'browser', ui: ['--ui=layoutmenu'], set: [] },
+  // Junk cleaner confirmation dialog, armed. The harness never clicks the run button, so
+  // no target is deleted while shooting this state.
+  junk: { route: 'boost', ui: ['--ui=junkdialog'], set: [] },
+  // Admin step (UAC) dialog, armed; again the run button is never clicked.
+  uac: { route: 'boost', ui: ['--ui=uacdialog'], set: [] },
+  // 0.6.0: lower cards on the boost page + the disk map with a real scan.
+  gpu: { route: 'boost', ui: ['--ui=gpu'], set: [] },
+  profiles: { route: 'boost', ui: ['--ui=profiles'], set: [] },
+  diskmap: { route: 'disk', ui: ['--ui=disk'], set: [] },
+  engines: { route: 'settings', ui: ['--ui=engines'], set: [] },
+  // 0.7.0: browser fullscreen (tab strip kept, sidebar hidden, peek button) + tab context menu.
+  fullscreen: { route: 'browser', ui: ['--ui=fullscreen'], set: [] },
+  // Same, with the peeked rail open: proves the native page steps aside for the sidebar.
+  peek: { route: 'browser', ui: ['--ui=fullscreenpeek'], set: [] },
+  tabmenu: { route: 'browser', ui: ['--ui=tabmenu'], set: [] },
+  // 0.7.0: lower cards on the boost / disk / settings / launcher pages.
+  netdiag: { route: 'boost', ui: ['--ui=netdiag'], set: [] },
+  detect: { route: 'boost', ui: ['--ui=detect'], set: [] },
+  health: { route: 'disk', ui: ['--ui=health'], set: [] },
+  backup: { route: 'settings', ui: ['--ui=backup'], set: [] },
+  games: { route: 'launcher', ui: ['--ui=games'], set: [] },
+  // 0.8.0: the tray card, the weekly-report switch inside the scheduled clean card, and a
+  // tab that lives in its own window (badge in the strip; the window itself stays hidden).
+  tray: { route: 'settings', ui: ['--ui=tray'], set: [] },
+  weekly: { route: 'boost', ui: ['--ui=weekly'], set: [] },
+  detached: { route: 'browser', ui: ['--ui=detached'], set: [] },
+  // 0.9.0: the update card with a source already filled in (in memory only, never saved),
+  // the language card in the settings list, and the first-launch question.
+  update: { route: 'launcher', ui: ['--ui=update'], set: ['--set=updateUrl=https://github.com/Efe113/NovusPC/releases/download/latest/latest.yml'] },
+  lang: { route: 'settings', ui: ['--ui=lang'], set: [] },
+  // Same card with the whole shell booted in English: `--set=` writes into the in-memory
+  // settings before the window exists, so the dictionary, the sidebar and the native menu all
+  // start in that language. The saved preference is never touched.
+  langen: { route: 'settings', ui: ['--ui=lang'], set: ['--set=lang=en'] },
+  langgate: { route: 'hub', ui: ['--ui=langgate'], set: [] },
+  // 1.0.0: the Ayarlar card reporting the strip that will come back, and the update card with a
+  // package parked for the quit path. Both states are seeded in memory by the harness (src/main/index.js).
+  session: { route: 'settings', ui: ['--ui=session'], set: [] },
+  updatequeued: { route: 'launcher', ui: ['--ui=updatequeued'], set: ['--set=updateUrl=https://github.com/Efe113/NovusPC/releases/download/latest/latest.yml'] },
+};
+// 'tabs' is not a route either: it shoots the browser page once per tab structure,
+// so the five layouts can be reviewed side by side.
+const TAB_LAYOUTS = ['pills', 'chrome', 'compact', 'vertical', 'switcher'];
+
+const requested = process.argv.slice(2).filter((arg) => !arg.startsWith('-'));
+const overrides = process.argv.slice(2).filter((arg) => arg.startsWith('--set='));
+const pages = requested.length ? requested.filter((page) => ALL.includes(page) || page === 'tabs' || OVERLAYS[page]) : ALL;
+if (!pages.length) {
+  console.error(`bilinen bir sayfa ver: ${[...ALL, 'tabs', ...Object.keys(OVERLAYS)].join(', ')}`);
+  process.exit(2);
+}
+
+/** @returns {{route: string, ui: string[], set: string[], file: string, label: string}[]} */
+function jobs() {
+  const list = [];
+  for (const page of pages) {
+    if (page === 'tabs') {
+      for (const layout of TAB_LAYOUTS) {
+        list.push({
+          label: `tabs:${layout}`,
+          file: path.join('shots', `browser-${layout}.png`),
+          route: 'browser',
+          ui: [],
+          set: [...overrides.filter((arg) => !arg.startsWith('--set=tabLayout=')), `--set=tabLayout=${layout}`],
+        });
+      }
+      continue;
+    }
+    const overlay = OVERLAYS[page];
+    list.push({
+      label: page,
+      file: path.join('shots', `${page}.png`),
+      route: overlay ? overlay.route : page,
+      ui: overlay ? overlay.ui : [],
+      set: overlay ? [...overrides.filter((arg) => !arg.startsWith('--set=hubView=')), ...overlay.set] : overrides,
+    });
+  }
+  return list;
+}
+
+const outDir = path.join(ROOT, 'shots');
+fs.mkdirSync(outDir, { recursive: true });
+
+if (!fs.existsSync(path.join(ROOT, 'dist', 'renderer', 'index.html'))) {
+  console.error('dist/renderer yok — once: npm run build:renderer');
+  process.exit(2);
+}
+
+let failures = 0;
+for (const job of jobs()) {
+  console.log(`\n--- ${job.label} → ${job.file}`);
+  // Drop the previous image first: an existsSync() check on a stale file would
+  // otherwise report success for a run that never wrote anything.
+  fs.rmSync(path.join(ROOT, job.file), { force: true });
+  const args = ['.', `--page=${job.route}`, `--shot=${job.file}`, ...job.ui, ...job.set];
+  const res = spawnSync(electronBin, args, { cwd: ROOT, stdio: 'inherit' });
+  if (res.status !== 0 || !fs.existsSync(path.join(ROOT, job.file))) {
+    failures += 1;
+    console.error(`  FAILED (exit ${res.status})`);
+  }
+}
+
+const total = jobs().length;
+console.log(`\n=== ${total - failures}/${total} screenshot written ===`);
+process.exit(failures ? 1 : 0);
