@@ -22,6 +22,8 @@
 const { WebContentsView, BrowserWindow, Menu, screen } = require('electron');
 const lang = require('./lang');
 const store = require('./store');
+const adblock = require('./adblock');
+const audio = require('./audio');
 
 const TAB_LIMIT = 12;
 /** Addresses that may come back on their own; anything else is dropped at restore time. */
@@ -31,6 +33,25 @@ const RESTORABLE = /^(https?:\/\/|about:blank$)/i;
    tear-off still happens, it just stays hidden so only the strip badge is photographed. */
 function isQuiet() {
   return process.argv.includes('--selftest') || process.argv.some((arg) => arg.startsWith('--shot='));
+}
+
+/**
+ * Canonical form of the address a tab is asked to open (1.1.0).
+ *
+ * Both the address bar and the "open embedded" paths hand over whatever the user typed, and
+ * `loadURL` refuses a scheme-less host — which is how a tab could end up created with an address it
+ * never displayed. So a bare host gets its scheme here, an absolute URL is left exactly as written,
+ * and the blank page keeps its own spelling. A phrase (spaces) stays as it came: it is not an
+ * address, and the caller decides what to do with it.
+ * @param {string} input
+ * @returns {string}
+ */
+function resolveAddress(input) {
+  const raw = String(input ?? '').trim();
+  if (!raw) return 'about:blank';
+  if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) return raw;
+  if (!/\s/.test(raw)) return `https://${raw}`;
+  return raw;
 }
 
 class TabManager {
@@ -214,12 +235,28 @@ class TabManager {
     tab.view.webContents.loadURL(pending).catch(() => {});
   }
 
+  /**
+   * Open a tab on *its own* address.
+   *
+   * 1.1.0 (bug fix): the address is resolved once here and it is the only thing this tab loads on
+   * its own account. Nothing that belongs to another tab — the strip's mirrored address bar, the
+   * page that happens to be visible — can end up in a freshly assigned tab any more, and
+   * `options.activate: false` really opens the tab in the background instead of activating every
+   * tab of a bulk open in turn and letting the last write win the race.
+   *
+   * @param {string} url the address assigned to this tab
+   * @param {{title?: string, defer?: boolean, activate?: boolean}} options
+   */
   createTab(url = 'about:blank', options = {}) {
     const win = this.getWindow();
     if (!win) return null;
     if (this.order.length >= TAB_LIMIT) {
       return { error: lang.t('tab.limit', { limit: TAB_LIMIT }) ?? `En fazla ${TAB_LIMIT} sekme açılabilir. Önce bir sekme kapat.` };
     }
+    /* One canonical form for the assigned address: trimmed, never empty. Everything below — the
+       strip label, the session write, the load — reads `target`, so a tab cannot be created with
+       one address and remembered with another. */
+    const target = resolveAddress(url);
 
     const id = (this.seq += 1);
     const view = new WebContentsView({
@@ -230,12 +267,27 @@ class TabManager {
         spellcheck: true,
       },
     });
-    const tab = { id, view, title: options.title || lang.t('tab.new'), url, favicon: '', crashed: false, pendingUrl: '' };
+    const tab = { id, view, title: options.title || lang.t('tab.new'), url: target, favicon: '', crashed: false, pendingUrl: '' };
     this.tabs.set(id, tab);
     this.order.push(id);
 
     const wc = view.webContents;
     wc.setAudioMuted(false);
+    /* Reklam engelleyici (1.1.0): the network rules cancel the request, this hides the empty frame the
+       ad slot leaves behind. `dom-ready` fires for every new document, so each visited page is dressed
+       again and a tab opened before a list was imported still picks the change up on its next load. */
+    wc.on('dom-ready', () => {
+      adblock.applyCosmetics(wc);
+      /* Ses yükseltici (1.1.0): every document gets the gain-node controller, at the level this host was
+         last left at. At %100 the script only defines the controller, so an untouched page keeps its own
+         audio path entirely. The address is read back from the view, not from `target`, because a redirect
+         or a typed-in navigation means the page is no longer the one that was asked for. */
+      audio.register(id, wc, wc.getURL());
+    });
+    /* A blank tab is never navigated, so `dom-ready` will not fire for it before the user types an address.
+       Registering here gives every tab a row from the moment it exists — otherwise the toolbar knob would
+       be looking at a tab main has never heard of and refuse the very first move. */
+    audio.register(id, wc, target);
 
     wc.on('page-title-updated', (_e, title) => {
       tab.title = title;
@@ -268,17 +320,21 @@ class TabManager {
       return { action: 'deny' };
     });
 
-    this.activeId = id;
-    this.#makeActive(id);
+    const background = options.activate === false;
+    if (!background) {
+      this.activeId = id;
+      this.#makeActive(id);
+    }
     /* Assigned *after* the activation above: #makeActive is what consumes `pendingUrl`, so writing
-       it first would make the deferral load the page immediately anyway. */
-    if (options.defer && url && url !== 'about:blank') {
-      tab.pendingUrl = url;
-    } else if (url && url !== 'about:blank') {
-      wc.loadURL(url).catch(() => {});
+       it first would make the deferral load the page immediately anyway. A background tab is never
+       activated, so its address is fetched straight away — it is loaded, just not shown. */
+    if (options.defer && target !== 'about:blank') {
+      tab.pendingUrl = target;
+    } else if (target !== 'about:blank') {
+      wc.loadURL(target).catch(() => {});
     }
     this.#sync();
-    return { id };
+    return { id, url: target, active: !background };
   }
 
   activate(id) {
@@ -519,6 +575,7 @@ class TabManager {
     const neighbour = this.order[index + 1] ?? this.order[index - 1] ?? null;
     this.order = this.order.filter((x) => x !== id);
     this.tabs.delete(id);
+    audio.forget(id);
     try {
       tab.view.webContents.close();
     } catch { /* ignore */ }
@@ -640,4 +697,4 @@ function savedWindowBounds() {
   return { x: Math.round(box.x), y: Math.round(box.y), width, height, maximized: Boolean(box.maximized) };
 }
 
-module.exports = { TabManager, TAB_LIMIT, savedWindowBounds };
+module.exports = { TabManager, TAB_LIMIT, savedWindowBounds, resolveAddress };

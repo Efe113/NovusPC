@@ -182,7 +182,7 @@ export default function LauncherPage() {
               <CardTitle>{t('lch.nextTitle')}</CardTitle>
               <CardDescription>{t('lch.nextDesc')}</CardDescription>
             </div>
-            <Badge variant="muted" className="ml-auto">{ROADMAP.length}</Badge>
+            <Badge variant="muted" className="ml-auto">{pendingCount}/{ROADMAP.length}</Badge>
           </CardHeader>
           <CardContent className="grid gap-2">
             {ROADMAP.map((step, index) => (
@@ -200,7 +200,9 @@ export default function LauncherPage() {
                   <div className="text-[13px] font-medium">{t(`rd.${step.key}.title`)}</div>
                   <div className="mt-0.5 text-[11.5px] text-muted-foreground">{t(`rd.${step.key}.body`)}</div>
                 </div>
-                <Badge variant="warning" className="ml-auto shrink-0">{t('lch.nextBadge')}</Badge>
+                <Badge variant={step.done ? 'success' : 'warning'} className="ml-auto shrink-0">
+                  {step.done ? t('lch.doneBadge') : t('lch.nextBadge')}
+                </Badge>
               </motion.div>
             ))}
           </CardContent>
@@ -213,8 +215,11 @@ export default function LauncherPage() {
 /** Kept as data so the command palette and tests can read the same list; the words live in `rd.*`. */
 export const ROADMAP = [
   { key: 'signing' },
-  { key: 'mainTexts' },
-  { key: 'autostart' },
-  { key: 'backupDiff' },
-  { key: 'narrowLayout' },
+  { key: 'mainTexts', done: true },
+  { key: 'autostart', done: true },
+  { key: 'backupDiff', done: true },
+  { key: 'narrowLayout', done: true },
 ];
+
+/** How many roadmap lines are still waiting; the card badge is honest about it. */
+export const pendingCount = ROADMAP.filter((step) => !step.done).length;

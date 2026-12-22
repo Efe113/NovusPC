@@ -1,0 +1,217 @@
+{
+  "_note": [
+    "Yerleşik güvenlik imza seti (1.1.0, madde 8). Bu dosya derlenmiş ve çevrimdışıdır: tarama hiçbir ağ",
+    "isteği yapmaz, dışarıdan liste indirmez. İçinde iki tür bilgi var: (1) Windows hakkında doğrulanabilir",
+    "olgular (hangi ikili meşrudur, hangi klasörden çalışabilir, hangi anahtar kalıcılık noktasıdır),",
+    "(2) kamuya açık kaynaklardan bilinen risk aracı / sömürü aracı adları ve fidye notu kalıpları.",
+    "Doğrulayamayacağımız hiçbir hash kaldırılmadı: knownBadHashes boş başlar, kişi kendi listesini",
+    "yapıştırabilir (security:importHashes). Kopyalama tr/en çiftidir ve src/main/security.js dili seçer",
+    "(repair-catalog.json emsali).",
+    "This table is compiled and offline. It carries verifiable Windows facts plus publicly documented",
+    "risk-tool names and ransom-note patterns. No unverifiable hash ships; the import box is the extension",
+    "point."
+  ],
+  "version": "2026.12-1",
+  "updated": "2026-12-21",
+
+  "dirs": {
+    "_why": {
+      "tr": "Bir Windows ikilisinin gerçekten bulunması beklenen yerler ile düşük güvenilen yerler.",
+      "en": "Where a Windows binary is genuinely expected, and which folders are low trust."
+    },
+    "windows": [
+      "%SystemRoot%",
+      "%ProgramFiles%\\Windows Defender",
+      "%ProgramFiles%\\Windows Defender Advanced Threat Protection",
+      "%ProgramFiles%\\WindowsApps",
+      "%ProgramFiles%\\Common Files\\Microsoft Shared",
+      "%ProgramFiles(x86)%\\Common Files\\Microsoft Shared",
+      "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application"
+    ],
+    "trusted": ["%ProgramFiles%", "%ProgramFiles(x86)%"],
+    "_exemptWhy": {
+      "tr": "Düşük güvenilen bir kökün altında duran ama meşru olan kurulum yerleri; bunlar muaftır.",
+      "en": "Legitimate install roots that sit under a low trust parent, so they are excused."
+    },
+    "exempt": [
+      "%LOCALAPPDATA%\\Programs",
+      "%LOCALAPPDATA%\\Microsoft\\Edge\\Application",
+      "%LOCALAPPDATA%\\JetBrains",
+      "%LOCALAPPDATA%\\npm",
+      "%LOCALAPPDATA%\\pip",
+      "%APPDATA%\\npm",
+      "%APPDATA%\\Novus",
+      "%LOCALAPPDATA%\\Novus"
+    ],
+    "lowTrust": [
+      "%TEMP%",
+      "%SystemRoot%\\Temp",
+      "%LOCALAPPDATA%\\Temp",
+      "%LOCALAPPDATA%\\Low",
+      "%APPDATA%",
+      "%LOCALAPPDATA%",
+      "%ProgramData%",
+      "%PUBLIC%",
+      "%USERPROFILE%\\Downloads",
+      "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup"
+    ]
+  },
+
+  "extensions": {
+    "risky": ["exe", "dll", "sys", "scr", "vbs", "vbe", "js", "jse", "wsf", "ps1", "psm1", "bat", "cmd", "com", "pif", "msi", "hta", "chm", "jar", "lnk", "reg", "cpl", "application", "vsto", "iso", "img"],
+    "covert": ["scr", "pif", "com", "vbs", "vbe", "jse", "wsf", "hta", "cpl", "application"],
+    "documents": ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "jpg", "jpeg", "png", "txt", "csv", "zip", "rar", "iso", "img"]
+  },
+
+  "masquerades": [
+    { "name": "svchost.exe", "expect": ["%SystemRoot%\\System32", "%SystemRoot%\\SysWOW64"], "severity": "high", "why": { "tr": "Servis ana gövdesi yalnızca System32 veya SysWOW64 içinden çalışır.", "en": "The service host only runs out of System32 or SysWOW64." } },
+    { "name": "lsass.exe", "expect": ["%SystemRoot%\\System32"], "severity": "high", "why": { "tr": "Oturum kimliği süreci tek bir yoldan gelir; başka bir yol taklittir.", "en": "The local security authority runs from one path; anything else is a spoof." } },
+    { "name": "winlogon.exe", "expect": ["%SystemRoot%\\System32"], "severity": "high", "why": { "tr": "Oturum açma sürecinin tek meşru adresi.", "en": "The one legitimate path of the logon process." } },
+    { "name": "csrss.exe", "expect": ["%SystemRoot%\\System32"], "severity": "high", "why": { "tr": "İstemci/sunucu pencere sunucusudur; başka yerde çalışması taklit sayılır.", "en": "Client/server runtime; running elsewhere is a disguise." } },
+    { "name": "services.exe", "expect": ["%SystemRoot%\\System32"], "severity": "high", "why": { "tr": "Servis denetleyicisi yalnızca System32'de durur.", "en": "The service controller lives in System32 only." } },
+    { "name": "taskhostw.exe", "expect": ["%SystemRoot%\\System32", "%SystemRoot%\\SysWOW64"], "severity": "medium", "why": { "tr": "Zamanlanmış görev taşıyıcısı, sık maskelenen adlardandır.", "en": "Scheduled task host, one of the frequently imitated names." } },
+    { "name": "explorer.exe", "expect": ["%SystemRoot%"], "severity": "medium", "why": { "tr": "Gezgin Windows kök dizinindedir; Temp'teki kopya başka bir şeydir.", "en": "The shell lives in the Windows root; a copy in Temp is something else." } },
+    { "name": "dwm.exe", "expect": ["%SystemRoot%\\System32"], "severity": "medium", "why": { "tr": "Masaüstü pencere yöneticisinin standart yolu.", "en": "Standard path of the desktop window manager." } },
+    { "name": "audiodg.exe", "expect": ["%SystemRoot%\\System32"], "severity": "medium", "why": { "tr": "Ses aygıtı grafığı başka klasörden başlatılamaz.", "en": "The audio device graph is not started from other folders." } },
+    { "name": "conhost.exe", "expect": ["%SystemRoot%\\System32"], "severity": "medium", "why": { "tr": "Konsol paylaşıcısı taklit edilen bir addır.", "en": "Console window host, a commonly imitated name." } },
+    { "name": "searchindexer.exe", "expect": ["%SystemRoot%\\System32\\Search"], "severity": "medium", "why": { "tr": "Dizinleyici System32\\Search altındadır.", "en": "The indexer lives under System32\\Search." } },
+    { "name": "sihost.exe", "expect": ["%SystemRoot%\\System32"], "severity": "medium", "why": { "tr": "Kabuk altyapısı süreci; başka bir klasörden çalışmaz.", "en": "Shell infrastructure; it does not run from other folders." } },
+    { "name": "runtimebroker.exe", "expect": ["%SystemRoot%\\System32"], "severity": "medium", "why": { "tr": "UWP çalıştırma zamanı rehberi tek yerden gelir.", "en": "The UWP runtime broker comes from a single place." } },
+    { "name": "msmpeng.exe", "expect": ["%ProgramFiles%\\Windows Defender"], "severity": "high", "why": { "tr": "Defender motoru başka bir yoldan çalışıyorsa bu sahte antivirüs belirtisidir.", "en": "Defender's engine running elsewhere is a fake-AV tell." } },
+    { "name": "spoolsv.exe", "expect": ["%SystemRoot%\\System32"], "severity": "high", "why": { "tr": "Yazıcı havuzu, PrintNightmare'dan beri hedefte.", "en": "The print spooler has been a target since PrintNightmare." } }
+  ],
+
+  "typos": ["scvhost.exe", "svch0st.exe", "svchosts.exe", "lsaas.exe", "lsaass.exe", "winlogn.exe", "winlogonn.exe", "expiorer.exe", "expl0rer.exe", "taskhgostw.exe", "conhostt.exe", "syshost.exe", "windowssystray.exe", "svchostt.exe", "chost.exe"],
+
+  "knownNames": [
+    { "name": "mimikatz.exe", "family": "Hacktool/Mimikatz", "severity": "high", "why": { "tr": "Kimlik havuzu boşaltma aracı; kişisel makinede bulunması anormaldir.", "en": "Credential dumping tool; on a personal machine this is abnormal." } },
+    { "name": "mimikatz.dll", "family": "Hacktool/Mimikatz", "severity": "high", "why": { "tr": "Aynı aracın yükleyici biçimi.", "en": "Loader variant of the same tool." } },
+    { "name": "lazagne.exe", "family": "Hacktool/Lazagne", "severity": "high", "why": { "tr": "Parola toplama aracı.", "en": "Credential harvesting tool." } },
+    { "name": "procdump.exe", "family": "Loot/Sysinternals", "severity": "medium", "why": { "tr": "Bellek dökümü almak için kullanılır; yalnızca düşük güvenilen yerdeyse şüphelidir.", "en": "Used for memory dumps; suspicious when it only exists in low trust folders." } },
+    { "name": "psexec.exe", "family": "Remote/PsExec", "severity": "medium", "why": { "tr": "Meşru yönetici aracı, çalıştığında bir servis bırakır.", "en": "Legitimate admin tool that leaves a service behind." } },
+    { "name": "psexesvc.exe", "family": "Remote/PsExec", "severity": "high", "why": { "tr": "PsExec servis ikilisi; beklenmiyorsa bir giriş izidir.", "en": "The PsExec service binary; an intrusion tell when not expected." } },
+    { "name": "netcat.exe", "family": "Backdoor/Netcat", "severity": "medium", "why": { "tr": "Tünel ve geri bağlantı kabuğu aracı.", "en": "Tunnelling and reverse shell tool." } },
+    { "name": "nc.exe", "family": "Backdoor/Netcat", "severity": "medium", "why": { "tr": "Aynı aracın kısa adı.", "en": "Short name of the same tool." } },
+    { "name": "njrat.exe", "family": "RAT/njRAT", "severity": "high", "why": { "tr": "Bilinen uzaktan erişim truva atı.", "en": "Well known remote access trojan." } },
+    { "name": "quasar.exe", "family": "RAT/Quasar", "severity": "high", "why": { "tr": "Açık kaynak RAT; kurulum izi bırakır.", "en": "Open source RAT that leaves installation traces." } },
+    { "name": "asyncrat.exe", "family": "RAT/AsyncRAT", "severity": "high", "why": { "tr": "Belgelenmiş uzaktan erişim truva atı.", "en": "Documented remote access trojan." } },
+    { "name": "darkcomet.exe", "family": "RAT/DarkComet", "severity": "high", "why": { "tr": "Eski ama hâlâ dolaşımda olan RAT.", "en": "Old but still circulating RAT." } },
+    { "name": "xmrig.exe", "family": "Miner/XMRig", "severity": "high", "why": { "tr": "CPU madencisi.", "en": "CPU cryptocurrency miner." } },
+    { "name": "cpuminer.exe", "family": "Miner/cpuminer", "severity": "high", "why": { "tr": "CPU madencisi.", "en": "CPU cryptocurrency miner." } },
+    { "name": "minerd.exe", "family": "Miner/cpuminer", "severity": "high", "why": { "tr": "Eski madenci servis biçimi.", "en": "Older miner service binary." } },
+    { "name": "ethminer.exe", "family": "Miner/Ethminer", "severity": "high", "why": { "tr": "GPU madencisi.", "en": "GPU cryptocurrency miner." } },
+    { "name": "bloodhound.exe", "family": "Recon/BloodHound", "severity": "medium", "why": { "tr": "Ağ ve dizin keşif aracı.", "en": "Active directory reconnaissance tool." } },
+    { "name": "adfind.exe", "family": "Recon/AdFind", "severity": "medium", "why": { "tr": "Dizin numaralandırma aracı.", "en": "Directory enumeration tool." } },
+    { "name": "rclone.exe", "family": "Exfil/Rclone", "severity": "medium", "why": { "tr": "Veri sızdırma adımlarında sık kullanılır.", "en": "Frequently used in the data exfiltration step." } },
+    { "name": "mfc.exe", "family": "Backdoor/Meterpreter", "severity": "high", "why": { "tr": "Meterpreter yükleyicisinin bilinen biçimi.", "en": "Known form of the Meterpreter loader." } },
+    { "name": "keygen.exe", "family": "Crack/Piracy", "severity": "medium", "why": { "tr": "Kırık yazılım taşıyıcısı; zararlı barındırma olasılığı yüksektir.", "en": "Crack carrier with a high chance of bundled malware." } },
+    { "name": "crack.exe", "family": "Crack/Piracy", "severity": "medium", "why": { "tr": "Kırık yazılım taşıyıcısı.", "en": "Crack carrier binary." } },
+    { "name": "patch.exe", "family": "Crack/Piracy", "severity": "low", "why": { "tr": "Kırık yazılım yaması; tek başına kanıt değil.", "en": "Crack patch; not proof on its own." } },
+    { "name": "autoclicker.exe", "family": "Adware/Cheater", "severity": "low", "why": { "tr": "Oyun hile paketlerinde reklam yazılımı taşıyıcısı.", "en": "Common adware carrier in game cheat bundles." } },
+    { "name": "uploader.exe", "family": "Generic/Dropper", "severity": "medium", "why": { "tr": "Düşük güvenilen yerde bu ad tipiktir.", "en": "Typical dropper name in a low trust folder." } },
+    { "name": "svchost.com", "family": "Worm/Sasser", "severity": "high", "why": { "tr": "Uzantı hilesiyle sistem süreci taklidi.", "en": "A system process faked through an extension trick." } },
+    { "name": "taskmgr.exe.com", "family": "Worm/Conficker", "severity": "high", "why": { "tr": "Güvenlik aracını kapatmak için tasarlanmış ad.", "en": "A name built to hide security tooling." } }
+  ],
+
+  "ransomNotes": [
+    "readme_for_decrypt.txt", "decrypt_files.txt", "how_to_decrypt.txt", "how_to_decrypt_your_files.txt",
+    "restore_files.txt", "restore_my_files.txt", "your_files.txt", "recovery_file.txt", "locked.txt",
+    "!!!your files!!.txt", "!!read_me!!.txt", "help_to_restore.txt", "decryptall.txt",
+    "!!!important!!!.txt", "hurry up.txt", "your_data.txt", "howrecover+.txt", "recoverfiles.txt"
+  ],
+
+  "patterns": [
+    { "id": "double-ext", "regex": "\\.(pdf|doc|docx|xls|xlsx|ppt|pptx|jpg|jpeg|png|txt|csv|zip|rar|iso|img)\\.(exe|scr|dll|com|pif|vbs|hta|js)$", "severity": "high", "why": { "tr": "Çift uzantı: belge gibi görünen çalıştırılabilir.", "en": "Double extension: an executable dressed as a document." } },
+    { "id": "random-name", "regex": "^[a-z][a-z0-9]{5,13}$", "severity": "medium", "why": { "tr": "Düşük güvenilen yerde anlamsız ad + çalıştırılabilir uzantı.", "en": "Meaningless name in a low trust folder with an executable extension." } },
+    { "id": "brand-name", "regex": "^(www|update|install|service|system|windows|microsoft|adobe|chrome)[ ._\\-]", "severity": "low", "why": { "tr": "Marka adını taklit ederek güven vermeye çalışan dosya adı.", "en": "Filename imitating a brand to look trusted." } },
+    { "id": "browser-hijack", "regex": "(conduit|babylon|sweet-?page|searchprotect|vosteran|istartsurf|astasearch|myway|omniboxs|snap\\.do)", "severity": "medium", "why": { "tr": "Bilinen tarayıcı kaçırıcı imzaları.", "en": "Signatures of known browser hijackers." } },
+    { "id": "miner-hint", "regex": "(xmrig|minergate|nicehash|webmine|monero|coinhive|cryptonight)", "severity": "high", "why": { "tr": "Madenci izi.", "en": "Miner trace." } },
+    { "id": "lolbin", "regex": "(rundll32|regsvr32|mshta|certutil|bitsadmin|msbuild|installutil|regasm)", "severity": "medium", "why": { "tr": "Beyaz listedeki aracın silah olarak kullanımı (LOLBIN).", "en": "Living-off-the-land binary abuse." } },
+    { "id": "encoded-power", "regex": "(-enc|-encodedcommand|-e\\s+[a-z0-9+/=]{30,})", "severity": "high", "why": { "tr": "Kodlanmış PowerShell komutu.", "en": "Encoded PowerShell command." } }
+  ],
+
+  "registry": [
+    { "id": "run", "key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "severity": "medium", "why": { "tr": "Kullanıcı başlangıç anahtarı.", "en": "User logon run key." } },
+    { "id": "runonce", "key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce", "severity": "medium", "why": { "tr": "Tek seferlik başlatma; ilk oturumda silinir.", "en": "Runs once and is deleted at the first logon." } },
+    { "id": "run-hklm", "key": "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "severity": "medium", "why": { "tr": "Tüm kullanıcılar için başlangıç.", "en": "Starts for every user." } },
+    { "id": "wow-run", "key": "HKLM\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run", "severity": "medium", "why": { "tr": "32 bit görünümüyle gizlenen başlangıç anahtarı.", "en": "The hidden 32-bit view of the run key." } },
+    { "id": "explorer-run", "key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run", "severity": "high", "why": { "tr": "Politika altındaki başlatma noktası; Görev Yöneticisinde görünmez.", "en": "A policy-based start point, invisible in Task Manager." } },
+    { "id": "winlogon-shell", "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon", "name": "Shell", "expect": "explorer.exe", "severity": "high", "why": { "tr": "Gezgin yerine başka bir biçim atanırsa bu kalıcılık kapısıdır.", "en": "A shell other than explorer is a classic persistence door." } },
+    { "id": "winlogon-userinit", "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon", "name": "Userinit", "expect": "userinit.exe", "severity": "high", "why": { "tr": "Oturum açılışında zincirleme çalıştırma noktası.", "en": "Chain-load point at logon." } },
+    { "id": "appinit", "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows", "name": "AppInit_DLLs", "severity": "high", "why": { "tr": "Her arayüz sürecine DLL enjekte eder.", "en": "Injects a DLL into every GUI process." } },
+    { "id": "ifeo", "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options", "child": "Debugger", "severity": "high", "why": { "tr": "Debugger değeri bir ikiliyi sessizce başkasıyla değiştirir.", "en": "A Debugger value silently swaps one binary for another." } },
+    { "id": "screensaver", "key": "HKCU\\Control Panel\\Desktop", "name": "SCRNSAVE.EXE", "severity": "medium", "why": { "tr": "Ekran koruyucu yolu bir çalıştırılabilir gösterebilir.", "en": "The screen saver path may point at an executable." } },
+    { "id": "services", "key": "HKLM\\SYSTEM\\CurrentControlSet\\Services", "child": "ImagePath", "severity": "high", "why": { "tr": "Servis görselleri; başlangıç türü ne olursa olsun güvenilmez yollar denetlenir.", "en": "Service images: untrusted paths are checked regardless of start type." } },
+    { "id": "safeboot", "key": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\SafeBoot", "severity": "medium", "why": { "tr": "Kendi servislerini güvenli moda da sokabilir.", "en": "Malware can ride into safe mode this way." } },
+    { "id": "print-monitor", "key": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Print\\Monitors", "severity": "high", "why": { "tr": "Yazıcı izleyici DLL'i sistem sürecinin içine yüklenir.", "en": "A print monitor DLL loads into the spooler process." } },
+    { "id": "lsa-provider", "key": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa", "child": "Security Packages", "severity": "high", "why": { "tr": "LSA paketi kimlik havuzuna dokunabilir.", "en": "An LSA package can touch the credential vault." } },
+    { "id": "shell-folders", "key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders", "severity": "medium", "why": { "tr": "Başlangıç ve profil klasörleri başka bir yöne çevrilebilir.", "en": "Startup and profile folders can be redirected elsewhere." } },
+    { "id": "browser-helper", "key": "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\ExtensionInstallForcelist", "severity": "medium", "why": { "tr": "Zorla yüklenen tarayıcı uzantısı.", "en": "Force-installed browser extension." } }
+  ],
+
+  "taskHints": [
+    { "id": "task-temp", "regex": "(\\\\Temp\\\\|AppData\\\\Local\\\\Temp|ProgramData\\\\)", "severity": "high", "why": { "tr": "Zamanlanmış görevin hedefi geçici klasörde.", "en": "A scheduled task whose target sits in a temp folder." } },
+    { "id": "task-appdata", "regex": "AppData\\\\(LocalLow|Local|Roaming)", "severity": "medium", "why": { "tr": "Kullanıcı verisi içinden çalışan görev.", "en": "Task running out of user data." } },
+    { "id": "task-lolbin", "hint": "lolbin", "severity": "high", "why": { "tr": "Görev satırında yaşam belirtisi aracı.", "en": "Living-off-the-land binary inside the task line." } },
+    { "id": "task-encoded", "hint": "encoded-power", "severity": "high", "why": { "tr": "Görev içinde kodlanmış komut.", "en": "Encoded command inside a task." } },
+    { "id": "task-miner", "hint": "miner-hint", "severity": "high", "why": { "tr": "Madenci görevi.", "en": "Miner task." } }
+  ],
+
+  "hosts": {
+    "_why": {
+      "tr": "Microsoft'un boş hosts dosyasından farklı olan her satır tek tek değerlendirilir.",
+      "en": "Every line that differs from the empty Microsoft hosts file is judged on its own."
+    },
+    "copyright": "# Copyright (c) 1993-2009 Microsoft Corp.",
+    "localhostNames": ["localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"],
+    "sinkholes": ["0.0.0.0", "127.0.0.1", "::1"],
+    "sensitiveHint": "(paypal|ebay|bank|bankacilik|kredi|ebordro|e-devlet|gib\\.gov|vergi|turkishairlines|pttgov|epteptvm|gmail|google|microsoft|onedrive|dropbox|discord|steampowered|epicgames)",
+    "maxSaneLines": 60,
+    "maxSaneBytes": 65536
+  },
+
+  "processes": {
+    "_note": [
+      "Bilinen ad listesi. Taranan süreç bu listede yoksa 'eşi benzeri olmayan' sayılır; bu yalnızca",
+      "inceleme göstergesidir, tek başına zararlı olduğu anlamına gelmez. Liste stok Windows ikililerini,",
+      "yaygın masaüstü uygulamalarını ve güvenlik ürünü süreçlerini kapsar.",
+      "A process missing from this list is only 'unmatched' - a review cue, not proof. The table covers",
+      "stock Windows binaries, common desktop software and security product processes."
+    ],
+    "pathless": ["system", "registry", "idle", "memory compression", "secure system"],
+    "windows": ["csrss", "wininit", "winlogon", "services", "svchost", "smss", "lsass", "dllhost", "conhost", "dwm", "explorer", "taskhostw", "sihost", "runtimebroker", "startmenuexperiencehost", "searchhost", "searchapp", "searchprotocolhost", "searchfilterhost", "searchindexer", "backgroundtask", "audiodg", "spoolsv", "ctfmon", "fontdrvhost", "wudfhost", "wmiprvse", "wmiapsrv", "lsm", "wcmsvc", "dmwappushservice", "sppsvc", "slui", "logonui", "userinit", "displaycontainer", "wwahost", "usocoreworker", "musnotification", "musnotificationux", "tiworker", "trustedinstaller", "compattelrunner", "microsoftedgeupdate", "msedgewebview2", "widgets", "widgetservice", "gamebar", "gamebarftserver", "bcastdvrhelper", "screensketch", "taskmgr", "mmc", "regedit", "notepad", "mspaint", "settingssynchost", "useroobebroker", "textinputhost", "msdt", "mscorsvw", "ngen", "installutil", "powershell", "pwsh", "cmd", "wt", "net", "sc", "regsvr32", "rundll32", "mshta", "werfault", "dashost", "fdrespub", "fdpublisher", "ipcsvc", "lfsvc", "netprofm", "pcasvc", "printisohelper", "quickassist", "rasmans", "reachservice", "sens", "sensrptr", "shellhost", "shsvcs", "storsvc", "themeservice", "timebroker", "tzsync", "vaultsvc", "wcpnsvc", "wecsvc", "wifinetworking", "wmpnetwk", "wsaifm", "wscsvc", "wsearch", "wscript", "cscript", "xblauthmanager", "xblgamesaveserver", "wmiadap", "searchui", "windowsterminal", "vds", "wmimgmt"],
+    "apps": ["chrome", "firefox", "msedge", "opera", "opera gx", "brave", "vivaldi", "discord", "telegram", "whatsapp", "skype", "teams", "ts3client", "mumble", "zoom", "obs", "obs64", "steam", "steamwebhelper", "epicgameslauncher", "egswebhelper", "origin", "battle.net", "riotclient", "gpatchwave", "minecraft", "spotify", "vlc", "mpc-hc", "mpc-hc64", "potplayer", "winamp", "foobar2000", "novus", "novus stream", "code", "cursor", "sublime_text", "idea64", "pycharm64", "webstorm64", "datagrip64", "clion64", "goland64", "rider64", "androidstudio64", "devenv", "dotnet", "node", "bun", "deno", "python", "python3", "java", "javaw", "jetbrainscefbrowser", "git", "bash", "gh", "docker", "docker-desktop", "wslservice", "wslhost", "vmware", "virtualboxvm", "vbam", "unrealeditor", "unity", "unityhub", "blender", "photoshop", "lightroom", "illustrator", "coreldrw", "figma", "aftereffects", "premierepro", "mediaencoder", "autocad", "solidworks", "teamviewer", "anydesk", "rustdesk", "parsec", "tvnserver", "vncserver64", "winvnc", "tightvnc", "ammyy admin", "unins000", "acwebbrowser", "adobearm", "ccxprocess", "nodehelper", "jusched", "googledrivesync", "dropbox", "onedrive", "megasync", "nordvpn", "nordvpnservice", "protonvpn", "windscribe", "expressvpn", "openvpn", "wireguard", "cisco_anyconnect_ui", "vpnservice", "logioptions", "lghub", "lghub_agent", "ghidra", "ida", "x64dbg", "dnspy", "elasticsearch", "mysqld", "postgres", "sqlservr", "redis-server", "mongod", "nvcontainer", "nvidia overlay", "nvdisplay.container", "rtss", "msiafterburner", "rivatuner", "hwmonitor", "hwinfo", "cpu-z", "coretemp", "openhardwaremonitor", "cortana", "yourphone", "msedge_crashpad_handler", "crashpad_handler", "msedgeupdate"],
+    "security": ["msmpeng", "nisrv", "mpcmdrun", "securityhealthservice", "securityhealthsystray", "smc", "smcui", "bdagent", "bdservicehost", "ekrn", "egui", "avp", "avpui", "klnagchk", "mbamservice", "mbamtray", "malwarebytes", "saservice", "sophossavi", "sepmaster", "vsmon", "ckpmon", "mcshield", "masvc", "mcmnhdlr", "avgwdsvc", "avgui", "avastsvc", "avastui"]
+  },
+
+  "remoteTools": ["teamviewer", "anydesk", "rustdesk", "parsec", "tvnserver", "vncserver", "winvnc", "ammyy admin", "litemanager", "zohoassist", "logmein", "lmi_rescue", "connectwise", "simpleport", "psexesvc", "netsupport", "screenconnect"],
+
+  "posture": [
+    { "id": "defender-rtp", "severity": "high", "title": { "tr": "Gerçek zamanlı koruma", "en": "Real-time protection" }, "why": { "tr": "Kapalıysa dosya yazılırken hiçbir şey denetlenmez.", "en": "When off, nothing is inspected as files are written." } },
+    { "id": "defender-definitions", "severity": "medium", "title": { "tr": "İmza tazeliği", "en": "Definition age" }, "why": { "tr": "Eski imza seti yeni zararlıları görmez.", "en": "An old signature set will not see new malware." } },
+    { "id": "defender-behavior", "severity": "medium", "title": { "tr": "Davranış izleme", "en": "Behaviour monitoring" }, "why": { "tr": "Fidye yazılımı ve zero-day sezgileri buna dayanır.", "en": "Ransomware and zero-day heuristics ride on this." } },
+    { "id": "av-registered", "severity": "medium", "title": { "tr": "Kayıtlı antivirüs", "en": "Registered antivirus" }, "why": { "tr": "Güvenlik Merkezinde hiç ürün yoksa koruma da yoktur.", "en": "No product in the Security Center means no protection." } },
+    { "id": "firewall-profiles", "severity": "high", "title": { "tr": "Güvenlik duvarı profilleri", "en": "Firewall profiles" }, "why": { "tr": "Üç profil de açık olmalıdır.", "en": "All three profiles should stay on." } },
+    { "id": "uac-enabled", "severity": "high", "title": { "tr": "Hesap denetimi (UAC)", "en": "Account control (UAC)" }, "why": { "tr": "EnableLUA kapalıysa yükseltme istemi hiç görünmez.", "en": "With EnableLUA off the elevation prompt never appears." } },
+    { "id": "uac-prompt", "severity": "medium", "title": { "tr": "Onay istemi davranışı", "en": "Consent prompt behaviour" }, "why": { "tr": "0 değeri yöneticiyi sessizce geçirir.", "en": "A value of 0 lets administrators through silently." } },
+    { "id": "autoupdate", "severity": "medium", "title": { "tr": "Otomatik güncelleme", "en": "Automatic updates" }, "why": { "tr": "Yama almayan makine bilinen açıkları barındırır.", "en": "An unpatched machine keeps known doors open." } },
+    { "id": "wdigest", "severity": "high", "title": { "tr": "WDigest kimlik saklama", "en": "WDigest credential caching" }, "why": { "tr": "Açıksa bellekten düz parola çalınabilir.", "en": "When on, plain passwords can be lifted from memory." } },
+    { "id": "lsa-ppl", "severity": "low", "title": { "tr": "LSA koruması", "en": "LSA protection" }, "why": { "tr": "RunAsPPL, lsass'ı korumasız enjeksiyonlara kapatır.", "en": "RunAsPPL closes lsass to unprotected injection." } },
+    { "id": "hide-file-ext", "severity": "medium", "title": { "tr": "Dosya uzantılarını gizle", "en": "Hidden file extensions" }, "why": { "tr": "Gizli uzantı, çift uzantı hilesini görünmez kılar.", "en": "Hidden extensions make the double-extension trick invisible." } },
+    { "id": "rdp", "severity": "medium", "title": { "tr": "Masaüstü paylaşımı", "en": "Remote desktop" }, "why": { "tr": "Ev bilgisayarında açık RDP tipik bir giriş kapısıdır.", "en": "An open RDP on a home machine is a typical entry door." } },
+    { "id": "guest", "severity": "low", "title": { "tr": "Misafir hesabı", "en": "Guest account" }, "why": { "tr": "Etkin misafir hesabı zayıf parola hedefidir.", "en": "An enabled guest account is a weak-password target." } },
+    { "id": "smb1", "severity": "medium", "title": { "tr": "SMBv1 protokolü", "en": "SMBv1 protocol" }, "why": { "tr": "Eski protokol fidye yazılımlarının ana yayılma yoludur.", "en": "The old protocol is the classic ransomware spread path." } }
+  ],
+
+  "postureKeys": {
+    "_why": { "tr": "Duruş denetimlerinin okuduğu anahtarlar; komutlar src/main/security.js içinde durur.", "en": "Keys the posture probes read; the commands themselves live in src/main/security.js." },
+    "uac": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+    "wdigest": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest",
+    "lsa": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa",
+    "terminal": "HKLM\\System\\CurrentControlSet\\Control\\Terminal Server",
+    "advanced": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+    "update": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU"
+  },
+
+  "knownBadHashes": []
+}

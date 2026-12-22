@@ -5,6 +5,9 @@
  * the renderer never fetches a logo over the network and the bundle stays small.
  * `bg`/`fg` describe the favicon-style tile: brand-coloured plate + single-colour
  * mark, which is how these logos appear in a real browser tab.
+ *
+ * Search engines do not come from here: they load the brand files under
+ * `assets/engines/` (see ./engine-logos.js), which leaves those tiles replaceable.
  */
 
 import discord from 'simple-icons/icons/discord.svg?raw';
@@ -137,25 +140,6 @@ export const HOST_BRANDS = {
   'udemy.com': 'udemy',
   'arxiv.org': 'arxiv',
   'patreon.com': 'patreon',
-};
-
-/** Search-engine id (src/main/engines.js) -> brand slug. */
-export const ENGINE_BRANDS = {
-  google: 'google',
-  duckduckgo: 'duckduckgo',
-  bing: null,
-  startpage: 'startpage',
-  ecosia: 'ecosia',
-  qwant: 'qwant',
-  brave: null,
-  yandex: null,
-  arxiv: 'arxiv',
-  mdn: 'mdn',
-  youtube: 'youtube',
-  github: 'github',
-  reddit: 'reddit',
-  wikipedia: 'wikipedia',
-  stackoverflow: 'stackoverflow',
 };
 
 /** Browser id (src/main/browsers.js) -> full colour mark name. */

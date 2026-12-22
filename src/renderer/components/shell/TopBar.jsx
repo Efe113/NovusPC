@@ -186,10 +186,10 @@ export default function TopBar({ onOpenPalette }) {
   };
 
   return (
-    <header className="relative z-10 shrink-0 border-b border-border/70 bg-card/35 px-5 pt-3.5 pb-2.5">
+    <header data-slot="topbar" className="relative z-10 shrink-0 border-b border-border/70 bg-card/35 px-5 pt-3.5 pb-2.5">
       <div className="flex flex-wrap items-center gap-3">
         <div className="min-w-[190px] leading-tight">
-          <h1 className="flex items-center gap-2 text-[16.5px] font-semibold tracking-[-0.015em]">
+          <h1 data-page-title className="flex items-center gap-2 text-[16.5px] font-semibold tracking-[-0.015em]">
             <Icon name={current.icon} size={17} className="text-primary" />
             {navText(t, current, 'title')}
           </h1>

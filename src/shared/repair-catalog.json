@@ -1,0 +1,182 @@
+{
+  "_note": "Novus repair catalogue (1.1.0, item 7). Copy + metadata only: the commands live in src/main/repair.js so the renderer can never name an executable, the same id-only boundary src/main/cleaner.js uses. Labels are inline in two languages on purpose — they describe a data row, not a screen, and a 60-key dictionary block would be the only place they could drift. Fields: `g` = group id, `risk` = low|medium|high (high asks for the typed acknowledgement), `admin` = refuses without an elevated token, `reboot` = needs a restart to finish, `kind` = command|power|files|inspect (what the runner does), `probe` = the --selftest harness may really run it (read-only, changes nothing), `undo` = how the change can be reversed, shown in the confirmation dialog.",
+  "groups": [
+    { "id": "network", "tr": "Ağ ve çözümleme", "en": "Network and name resolution" },
+    { "id": "update", "tr": "Windows Update", "en": "Windows Update" },
+    { "id": "system", "tr": "Sistem dosyaları", "en": "System files" },
+    { "id": "services", "tr": "Servisler ve görevler", "en": "Services and tasks" },
+    { "id": "cache", "tr": "Önbellekler", "en": "Caches" },
+    { "id": "disk", "tr": "Disk", "en": "Disk" },
+    { "id": "security", "tr": "Güvenlik", "en": "Security" }
+  ],
+  "repairs": [
+    {
+      "id": "dns-cache", "g": "network", "risk": "low", "admin": false, "reboot": false, "kind": "command", "probe": true,
+      "tr": "DNS önbelleğini temizle", "en": "Flush the DNS resolver cache",
+      "desc": { "tr": "Windows'un tuttuğu alan adı çözümleri silinir; bayat bir IP yüzünden açılamayan siteler düzelir.", "en": "Drops the addresses Windows has memorised; fixes sites that fail because of a stale IP." },
+      "undo": { "tr": "Gerek yok, önbellek kendiliğinden dolar.", "en": "None needed, the cache refills itself." }
+    },
+    {
+      "id": "dns-client", "g": "network", "risk": "low", "admin": true, "reboot": false, "kind": "power",
+      "tr": "DNS İstemcisini yeniden başlat", "en": "Restart the DNS Client service",
+      "desc": { "tr": "Dnscache servisi durdurulup tekrar açılır; takılı kalan çözümlemeler buradan temizlenir.", "en": "Stops and starts the Dnscache service, clearing lookups that got stuck inside it." },
+      "undo": { "tr": "Servis zaten otomatik başlar.", "en": "The service is already on automatic start." }
+    },
+    {
+      "id": "winsock-reset", "g": "network", "risk": "medium", "admin": true, "reboot": true, "kind": "command",
+      "tr": "Winsock kataloğunu sıfırla", "en": "Reset the Winsock catalogue",
+      "desc": { "tr": "İnternet erişimini tamamen bozan eklenti (LSP) artıklarını siler. Tarayıcıların hepsi aynı anda açılmıyorsa bu adım.", "en": "Removes the layered-provider leftovers that break connectivity for every program at once." },
+      "undo": { "tr": "Geri alınamaz; Windows varsayılan yığını yeniden kurar.", "en": "Not reversible; Windows reinstalls the default stack." }
+    },
+    {
+      "id": "proxy-reset", "g": "network", "risk": "low", "admin": true, "reboot": false, "kind": "command",
+      "tr": "Vekil (proxy) ayarlarını sıfırla", "en": "Reset the proxy settings",
+      "desc": { "tr": "WinHttp ve sistem vekil kayıtları temizlenir; bir programın bıraktığı görünmez vekil kalkar.", "en": "Clears the WinHttp and system proxy entries a program may have left behind." },
+      "undo": { "tr": "Kurumsal bir vekil kullanıyorsan yeniden yazmalısın.", "en": "If you use a corporate proxy you have to type it again." }
+    },
+    {
+      "id": "hosts-check", "g": "network", "risk": "low", "admin": false, "reboot": false, "kind": "inspect", "probe": true,
+      "tr": "hosts dosyasını denetle", "en": "Inspect the hosts file",
+      "desc": { "tr": "hosts satırlarının sayısı, boyutu ve şüpheli yönlendirmeleri raporlanır; dosyaya dokunulmaz.", "en": "Reports line count, size and suspicious redirects; the file is never touched." },
+      "undo": { "tr": "Salt okunur bir denetim.", "en": "A read-only inspection." }
+    },
+    {
+      "id": "wu-cache", "g": "update", "risk": "medium", "admin": true, "reboot": false, "kind": "power",
+      "tr": "Windows Update indirme önbelleğini sıfırla", "en": "Reset the Windows Update download cache",
+      "desc": { "tr": "SoftwareDistribution\\Download yenisiyle değiştirilir; yarıda kalan veya bozuk güncelleme paketleri silinir.", "en": "Replaces SoftwareDistribution\\Download, dropping half-finished or corrupt update payloads." },
+      "undo": { "tr": "Bekleyen güncellemeler yeniden indirilir.", "en": "Pending updates are simply re-downloaded." }
+    },
+    {
+      "id": "wu-components", "g": "update", "risk": "high", "admin": true, "reboot": true, "kind": "power",
+      "tr": "Windows Update bileşenlerini sıfırla", "en": "Reset the Windows Update components",
+      "desc": { "tr": "wuauserv, bits, cryptsvc, msiserver durdurulur; catroot2 ve SoftwareDistribution yeniden adlandırılır, hizmetler tekrar açılır.", "en": "Stops wuauserv, bits, cryptsvc and msiserver, renames catroot2 and SoftwareDistribution, then restarts them." },
+      "undo": { "tr": "Yeniden adlandırılan klasör silinerek eski hâline dönülebilir.", "en": "Delete the renamed folders to go back." }
+    },
+    {
+      "id": "bits-clean", "g": "update", "risk": "low", "admin": true, "reboot": false, "kind": "power",
+      "tr": "BITS aktarım kuyruğunu temizle", "en": "Clear the BITS transfer queue",
+      "desc": { "tr": "Takılmış arka plan indirme işleri tamamlanır veya iptal edilir; güncelleme %0'da kalıyorsa buradan çözülür.", "en": "Completes or cancels stuck background download jobs, which is where an update parked at 0% comes from." },
+      "undo": { "tr": "İptal edilen indirmeler kendini yeniden başlatır.", "en": "Cancelled downloads restart themselves." }
+    },
+    {
+      "id": "dotnet-repair", "g": "system", "risk": "medium", "admin": true, "reboot": true, "kind": "power",
+      "tr": ".NET Framework'u onar", "en": "Repair the .NET Framework",
+      "desc": { "tr": "Kurulu .NET 3.5/4.8 özellikleri DISM ile doğrulanır ve yeniden etkinleştirilir; eski uygulamalar çöküyorsa bu adım.", "en": "Verifies and re-enables the installed .NET 3.5/4.8 features through DISM, for old apps that crash on start." },
+      "undo": { "tr": "Özellikler Windows ile birlikte gelir.", "en": "The features ship with Windows." }
+    },
+    {
+      "id": "sfc-scan", "g": "system", "risk": "medium", "admin": true, "reboot": false, "kind": "command",
+      "tr": "SFC ile sistem dosyalarını onar", "en": "Run SFC to repair system files",
+      "desc": { "tr": "sfc /scannow: bozuk koruma dosyaları Windows bileşen deposundan geri yazılır. Uzun sürer.", "en": "sfc /scannow rewrites damaged protected files from the component store. It takes a while." },
+      "undo": { "tr": "Onarım geri alınamaz ama yalnızca kanıtlanmış iyilerle değiştirir.", "en": "The repair cannot be undone, but it only substitutes known-good copies." }
+    },
+    {
+      "id": "file-integrity", "g": "system", "risk": "low", "admin": true, "reboot": false, "kind": "command",
+      "tr": "Sistem dosyası bütünlüğünü doğrula", "en": "Verify system file integrity",
+      "desc": { "tr": "sfc /verifyonly: hiçbir şeyi değiştirmez, yalnızca bozuk dosya olup olmadığını raporlar.", "en": "sfc /verifyonly reports damaged files without changing a single one of them." },
+      "undo": { "tr": "Değişiklik yok.", "en": "Nothing changes." }
+    },
+    {
+      "id": "dism-restore", "g": "system", "risk": "medium", "admin": true, "reboot": true, "kind": "command",
+      "tr": "DISM RestoreHealth çalıştır", "en": "Run DISM RestoreHealth",
+      "desc": { "tr": "Bileşen deposunu Windows Update üzerinden onarır; SFC 'kaynak bulunamadı' diyorsa önce bu gelir.", "en": "Repairs the component store against Windows Update; run it before SFC when SFC says the source is missing." },
+      "undo": { "tr": "Onarım geri alınamaz.", "en": "The repair cannot be undone." }
+    },
+    {
+      "id": "component-store", "g": "system", "risk": "medium", "admin": true, "reboot": false, "kind": "command",
+      "tr": "Bileşen deposunu sadeleştir", "en": "Trim the component store",
+      "desc": { "tr": "DISM /StartComponentCleanup /ResetBase: eskimiş sürüm yığınlarını siler, WinSxS küçülür.", "en": "DISM /StartComponentCleanup /ResetBase drops the aged version pile so WinSxS shrinks." },
+      "undo": { "tr": "Yüklü güncellemeler geri alınamaz hâle gelir.", "en": "Installed updates can no longer be uninstalled." }
+    },
+    {
+      "id": "service-deps", "g": "services", "risk": "low", "admin": false, "reboot": false, "kind": "inspect", "probe": true,
+      "tr": "Servis bağımlılıklarını denetle", "en": "Check service dependencies",
+      "desc": { "tr": "Başlangıç türü yüzünden açılması gereken servis önce gelmeyen, takılı kalabilen hizmetler listelenir.", "en": "Lists services whose start type would make them wait on a dependency that never starts first." },
+      "undo": { "tr": "Salt okunur bir denetim.", "en": "A read-only inspection." }
+    },
+    {
+      "id": "service-startup", "g": "services", "risk": "medium", "admin": true, "reboot": true, "kind": "power",
+      "tr": "Kritik servis başlangıç türlerini düzelt", "en": "Fix critical service startup types",
+      "desc": { "tr": "Windows'un kendi temel hizmetleri Devre Dışı bırakılmışsa Otomatik'e çekilir; önce eski değer raporda yazılır.", "en": "Moves core Windows services back to Automatic if something disabled them; the old value is reported first." },
+      "undo": { "tr": "Raporlanan eski değere geri alınabilir.", "en": "Restore the previous value the report prints." }
+    },
+    {
+      "id": "task-health", "g": "services", "risk": "low", "admin": false, "reboot": false, "kind": "inspect", "probe": true,
+      "tr": "Zamanlanmış görev sağlığı", "en": "Scheduled task health",
+      "desc": { "tr": "Son çalışması başarısız olan veya hedef dosyası silinmiş görevler bulunur; hiçbir görev silinmez.", "en": "Finds tasks whose last run failed or whose target no longer exists; no task is removed." },
+      "undo": { "tr": "Salt okunur bir denetim.", "en": "A read-only inspection." }
+    },
+    {
+      "id": "chkdsk-scan", "g": "disk", "risk": "medium", "admin": true, "reboot": false, "kind": "command",
+      "tr": "Disk hata taraması başlat (chkdsk /scan)", "en": "Start a disk error scan (chkdsk /scan)",
+      "desc": { "tr": "Çevrimiçi tarama: sistemi kilitlemeden dosya sistemi hatalarını arar, bulduğunu onarmaz sadece raporlar.", "en": "An online scan that looks for file-system faults without locking the volume; it reports, it does not repair." },
+      "undo": { "tr": "Değişiklik yok.", "en": "Nothing changes." }
+    },
+    {
+      "id": "disk-space-report", "g": "disk", "risk": "low", "admin": false, "reboot": false, "kind": "inspect", "probe": true,
+      "tr": "Sürücü doluluk oranlarını raporla", "en": "Report drive free space",
+      "desc": { "tr": "Her sürücünün doluluk oranı ve kritik eşikte olup olmadığı; hiçbir dosyaya dokunulmaz.", "en": "How full each volume is and whether any of them is past the danger line; no file is touched." },
+      "undo": { "tr": "Salt okunur bir denetim.", "en": "A read-only inspection." }
+    },
+    {
+      "id": "driver-store", "g": "disk", "risk": "high", "admin": true, "reboot": false, "kind": "power",
+      "tr": "Sürücü deposunu sadeleştir", "en": "Clean the driver store",
+      "desc": { "tr": "pnputil ile artık hiçbir cihaza bağlı olmayan tekrarlayan sürücü paketleri silinir; liste önce raporda verilir.", "en": "pnputil removes duplicate driver packages no device still points at; the list is printed in the report." },
+      "undo": { "tr": "Silinen sürücüyü yalnızca yeniden kurarak geri alabilirsin.", "en": "A removed driver only comes back by reinstalling it." }
+    },
+    {
+      "id": "prefetch-clean", "g": "cache", "risk": "medium", "admin": true, "reboot": false, "kind": "files",
+      "tr": "Prefetch klasörünü temizle", "en": "Clear the Prefetch folder",
+      "desc": { "tr": "Windows açılış hızlandırma kayıtları silinir; ilk açılış biraz uzar, bozuk kayıtlar yerine yenisi yazılır.", "en": "Deletes the boot-acceleration records. The next boot is slightly slower while fresh ones are written." },
+      "undo": { "tr": "Kendiliğinden yeniden oluşur.", "en": "It regenerates on its own." }
+    },
+    {
+      "id": "temp-clean", "g": "cache", "risk": "low", "admin": false, "reboot": false, "kind": "files",
+      "tr": "Kullanıcı ve sistem Temp temizliği", "en": "Clear user and system Temp",
+      "desc": { "tr": "%TEMP% ve C:\\Windows\\Temp içeriği silinir; kullanımda olan dosyalar atlanır.", "en": "Empties %TEMP% and C:\\Windows\\Temp, skipping whatever is still in use." },
+      "undo": { "tr": "Kurulumlar klasörü yeniden yaratır.", "en": "Installers recreate what they need." }
+    },
+    {
+      "id": "search-index", "g": "cache", "risk": "medium", "admin": true, "reboot": false, "kind": "power",
+      "tr": "Windows Search dizinini yeniden kur", "en": "Rebuild the Windows Search index",
+      "desc": { "tr": "WSearch durdurulur, indeks klasörü silinir, servis yeniden açılır; Başlat araması yeniden tarar.", "en": "Stops WSearch, deletes the index folder and restarts it, so Start searching re-crawls from zero." },
+      "undo": { "tr": "İndeks kendini yeniden üretir.", "en": "The index rebuilds itself." }
+    },
+    {
+      "id": "thumbnail-cache", "g": "cache", "risk": "low", "admin": false, "reboot": false, "kind": "files",
+      "tr": "Küçük resim önbelleğini yeniden üret", "en": "Rebuild the thumbnail cache",
+      "desc": { "tr": "Explorer'ın thumbcache dosyaları silinir; bozuk/eski görsel önizlemeler düzelir.", "en": "Deletes Explorer's thumbcache files so broken or stale previews are generated again." },
+      "undo": { "tr": "Explorer klasörü açtıkça yenilerini yazar.", "en": "Explorer writes new ones as folders are opened." }
+    },
+    {
+      "id": "font-cache", "g": "cache", "risk": "medium", "admin": true, "reboot": true, "kind": "files",
+      "tr": "Yazı tipi önbelleğini yeniden kur", "en": "Rebuild the font cache",
+      "desc": { "tr": "FontCache %d%s.dat dosyaları silinir ve Windows Font Cache Service yeniden başlatılır; çarpık karakterler düzelir.", "en": "Removes the FontCache data files and restarts the font cache service, which is where garbled glyphs come from." },
+      "undo": { "tr": "Servis önbelleği yeniden kurar.", "en": "The service rebuilds the cache." }
+    },
+    {
+      "id": "profile-cache", "g": "cache", "risk": "low", "admin": false, "reboot": false, "kind": "files",
+      "tr": "Kullanıcı profili önbelleğini temizle", "en": "Clear the user profile cache",
+      "desc": { "tr": "IconCache, DBIM ve Windows EDB önbellek dosyaları silinir; bozuk kısayol simgeleri düzelir.", "en": "Removes the IconCache, DBIM and Windows EDB cache files, which is what broken shortcut icons come from." },
+      "undo": { "tr": "Oturumu açınca yeniden üretilir.", "en": "Regenerated on the next sign-in." }
+    },
+    {
+      "id": "recycle-force", "g": "cache", "risk": "high", "admin": true, "reboot": false, "kind": "command",
+      "tr": "Geri Dönüş Kutusu'nu zorla boşalt", "en": "Force-empty the Recycle Bin",
+      "desc": { "tr": "Windows'un kendi komutuyla da boşalamayan $Recycle.Bin klasörleri doğrudan silinir. Geri alınamaz.", "en": "Deletes the $Recycle.Bin roots directly, for bins Clear-RecycleBin cannot empty. Not recoverable." },
+      "undo": { "tr": "Silinen dosyalar geri gelmez.", "en": "Deleted files do not come back." }
+    },
+    {
+      "id": "env-var-clean", "g": "security", "risk": "medium", "admin": false, "reboot": false, "kind": "inspect", "probe": true,
+      "tr": "Ortam değişkeni PATH artıklarını bul", "en": "Find stale PATH entries",
+      "desc": { "tr": "Artık var olmayan veya boş PATH dizinleri listelenir; silinmez, raporlanır.", "en": "Lists PATH directories that no longer exist or are empty; reported, not removed." },
+      "undo": { "tr": "Salt okunur bir denetim.", "en": "A read-only inspection." }
+    },
+    {
+      "id": "firewall-reset", "g": "security", "risk": "high", "admin": true, "reboot": false, "kind": "command",
+      "tr": "Windows Güven Duvarı'nı sıfırla", "en": "Reset Windows Firewall",
+      "desc": { "tr": "netsh advfirewall reset: tüm kural ve izinler fabrika durumuna döner, üçüncü taraf programların açtığı istisnalar silinir.", "en": "netsh advfirewall reset returns every rule and allow-list entry to factory state, dropping exceptions other programs added." },
+      "undo": { "tr": "Geri alınamaz; uygulamalar izinleri yeniden ister.", "en": "Not reversible; apps ask for permission again." }
+    }
+  ]
+}

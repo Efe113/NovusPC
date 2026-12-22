@@ -2,6 +2,7 @@ import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import { Component, useEffect } from 'react';
 import { Toaster as Sonner } from 'sonner';
 import { bridgeMissing } from './lib/api';
+import { applyDesign, motionDisabled, routeFadeOn, toastPosition } from './lib/design';
 import { setLang, tNow } from './lib/i18n';
 import { NovusProvider, useNovus } from './lib/store';
 import { RouterProvider, useRoute } from './lib/router';
@@ -15,6 +16,7 @@ import BrowserPage from './pages/BrowserPage';
 import SearchPage from './pages/SearchPage';
 import StreamPage from './pages/StreamPage';
 import BoostPage from './pages/BoostPage';
+import RepairPage from './pages/RepairPage';
 import DiskPage from './pages/DiskPage';
 import LauncherPage from './pages/LauncherPage';
 import IconsPage from './pages/IconsPage';
@@ -26,6 +28,7 @@ const VIEWS = {
   search: SearchPage,
   stream: StreamPage,
   boost: BoostPage,
+  repair: RepairPage,
   disk: DiskPage,
   launcher: LauncherPage,
   icons: IconsPage,
@@ -38,15 +41,19 @@ const FULL_BLEED = 'h-full overflow-hidden';
 
 function RouteView() {
   const { page } = useRoute();
+  const { settings } = useNovus();
   const View = VIEWS[page] ?? HubPage;
   const fullBleed = page === 'browser';
+  /* The studio can switch the page cross-fade off entirely; `false` makes framer-motion mount and
+     unmount without a frame of animation, which is also what the native tab rectangle wants. */
+  const fade = routeFadeOn(settings.design);
   return (
     <AnimatePresence mode="wait" initial={false}>
       <motion.section
         key={page}
-        initial={{ opacity: 0, y: 10 }}
+        initial={fade ? { opacity: 0, y: 10 } : false}
         animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: -6 }}
+        exit={fade ? { opacity: 0, y: -6 } : false}
         transition={{ duration: 0.17, ease: [0.22, 1, 0.36, 1] }}
         className={fullBleed ? FULL_BLEED : SCROLLING}
         data-view={page}
@@ -110,14 +117,13 @@ class ShellErrorBoundary extends Component {
 
 export default function App() {
   return (
-    /* CSS already kills animations under "reduce motion"; this covers the springs
-       and layout animations that framer-motion runs in JavaScript. */
-    <MotionConfig reducedMotion="user">
-      <ShellErrorBoundary>
-        <NovusProvider>
-          <RouterProvider>
-            <ThemeSync />
-            <LangSync />
+    <ShellErrorBoundary>
+      <NovusProvider>
+        <RouterProvider>
+          <ThemeSync />
+          <DesignSync />
+          <LangSync />
+          <MotionLayer>
             <TooltipProvider>
               <AppShell>
                 <RouteView />
@@ -126,11 +132,21 @@ export default function App() {
               <Notifications />
               <LanguageGate />
             </TooltipProvider>
-          </RouterProvider>
-        </NovusProvider>
-      </ShellErrorBoundary>
-    </MotionConfig>
+          </MotionLayer>
+        </RouterProvider>
+      </NovusProvider>
+    </ShellErrorBoundary>
   );
+}
+
+/**
+ * CSS already kills animations under "reduce motion" and under the studio's own switch; this covers
+ * the springs and layout animations that framer-motion runs in JavaScript. It has to sit inside the
+ * provider, because the switch is persisted data.
+ */
+function MotionLayer({ children }) {
+  const { settings } = useNovus();
+  return <MotionConfig reducedMotion={motionDisabled(settings.design) ? 'always' : 'user'}>{children}</MotionConfig>;
 }
 
 /**
@@ -140,15 +156,27 @@ export default function App() {
  */
 function Notifications() {
   const { page } = useRoute();
+  const { settings } = useNovus();
   return (
     <Sonner
-      position={page === 'browser' ? 'top-right' : 'bottom-right'}
+      position={toastPosition(settings.design, page === 'browser')}
       closeButton
       richColors
       gap={8}
       toastOptions={{ duration: 2800, style: { fontSize: '13px' } }}
     />
   );
+}
+
+/**
+ * The Design Studio's whole half-life: push the persisted token map onto <html> as `--ds-*`
+ * variables and `data-*` attributes. Synchronous inside the effect, so a knob change is on screen
+ * in the same frame as the state update that wrote it.
+ */
+function DesignSync() {
+  const { settings } = useNovus();
+  useEffect(() => { applyDesign(settings.design); }, [settings.design]);
+  return null;
 }
 
 /** Applies the persisted theme to <html> so the token set actually switches. */

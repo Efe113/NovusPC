@@ -1,0 +1,152 @@
+{
+  "_note": "Novus Design Studio token table (1.1.0). One source for the main process (validation), the settings page (control generation) and src/renderer/lib/design.js (CSS application). Every entry writes a `--ds-*` variable, never a theme variable: globals.css reads `var(--ds-x, <theme default>)`, so an untouched studio keeps the dark/light palette while a touched one overrides both. Fields: `c` = CSS custom property written on <html>; `attr` = data-attribute instead; `use:'js'` = read by script, not by CSS; `raw` = a percent value applied as a 0..n fraction; `wrap:'url'` = the value becomes url(\"...\"). Labels are inline in two languages on purpose: these words describe a data row, not a screen, and a 72-key dictionary block would be the only place they could drift.",
+  "groups": [
+    { "id": "color", "tr": "Renkler", "en": "Colours" },
+    { "id": "bg", "tr": "Arka plan", "en": "Background" },
+    { "id": "shape", "tr": "Şekil ve kenarlık", "en": "Shape and borders" },
+    { "id": "type", "tr": "Tipografi", "en": "Typography" },
+    { "id": "space", "tr": "Yoğunluk ve boşluk", "en": "Density and spacing" },
+    { "id": "motion", "tr": "Hareket", "en": "Motion" },
+    { "id": "effect", "tr": "Görsel etkiler", "en": "Visual effects" },
+    { "id": "layout", "tr": "Düzen", "en": "Layout" }
+  ],
+  "tokens": [
+    { "id": "accent", "g": "color", "k": "color", "v": "", "c": "--ds-primary", "tr": "Vurgu rengi", "en": "Accent colour", "hint": { "tr": "Boş bırakırsan tema kendi rengini kullanır.", "en": "Leave empty to follow the theme." } },
+    { "id": "accentText", "g": "color", "k": "color", "v": "", "c": "--ds-primary-foreground", "tr": "Vurgu üstü yazı", "en": "Text on accent" },
+    { "id": "brandA", "g": "color", "k": "color", "v": "", "c": "--ds-brand-a", "tr": "Marka rengi A", "en": "Brand colour A" },
+    { "id": "brandB", "g": "color", "k": "color", "v": "", "c": "--ds-brand-b", "tr": "Marka rengi B", "en": "Brand colour B" },
+    { "id": "brandC", "g": "color", "k": "color", "v": "", "c": "--ds-brand-c", "tr": "Marka rengi C", "en": "Brand colour C" },
+    { "id": "canvas", "g": "color", "k": "color", "v": "", "c": "--ds-background", "tr": "Zemin rengi", "en": "Canvas colour" },
+    { "id": "surface", "g": "color", "k": "color", "v": "", "c": "--ds-card", "tr": "Kart yüzeyi", "en": "Card surface" },
+    { "id": "ink", "g": "color", "k": "color", "v": "", "c": "--ds-foreground", "tr": "Ana yazı rengi", "en": "Main text colour" },
+    { "id": "inkSoft", "g": "color", "k": "color", "v": "", "c": "--ds-muted-foreground", "tr": "İkincil yazı", "en": "Secondary text" },
+    { "id": "line", "g": "color", "k": "color", "v": "", "c": "--ds-border", "tr": "Kenarlık rengi", "en": "Border colour" },
+    { "id": "focus", "g": "color", "k": "color", "v": "", "c": "--ds-ring", "tr": "Odak halkası rengi", "en": "Focus ring colour" },
+    { "id": "danger", "g": "color", "k": "color", "v": "", "c": "--ds-destructive", "tr": "Uyarı / silme rengi", "en": "Destructive colour" },
+    { "id": "good", "g": "color", "k": "color", "v": "", "c": "--ds-success", "tr": "Başarı rengi", "en": "Success colour" },
+    { "id": "warn", "g": "color", "k": "color", "v": "", "c": "--ds-warning", "tr": "Dikkat rengi", "en": "Warning colour" },
+    { "id": "picked", "g": "color", "k": "color", "v": "", "c": "--ds-accent", "tr": "Seçili satır rengi", "en": "Selected row colour" },
+    { "id": "tint", "g": "color", "k": "color", "v": "", "c": "--ds-muted", "tr": "Pasif satır rengi", "en": "Muted row colour" },
+
+    { "id": "bgMode", "g": "bg", "k": "select", "v": "app", "attr": "data-bg-mode", "tr": "Arka plan türü", "en": "Background type", "options": [
+      { "v": "app", "tr": "Novus gradyanı", "en": "Novus gradient" },
+      { "v": "solid", "tr": "Düz renk", "en": "Solid colour" },
+      { "v": "gradient", "tr": "Özel gradyan", "en": "Custom gradient" },
+      { "v": "image", "tr": "Görsel", "en": "Image" },
+      { "v": "pattern", "tr": "Desen", "en": "Pattern" }
+    ] },
+    { "id": "bgSolid", "g": "bg", "k": "color", "v": "#101522", "c": "--ds-bg-solid", "tr": "Düz zemin rengi", "en": "Solid background colour" },
+    { "id": "bgGradA", "g": "bg", "k": "color", "v": "#241a56", "c": "--ds-bg-a", "tr": "Gradyan başlangıcı", "en": "Gradient start" },
+    { "id": "bgGradB", "g": "bg", "k": "color", "v": "#0d2b3f", "c": "--ds-bg-b", "tr": "Gradyan sonu", "en": "Gradient end" },
+    { "id": "bgGradAngle", "g": "bg", "k": "range", "v": 145, "min": 0, "max": 360, "step": 5, "u": "deg", "c": "--ds-bg-angle", "tr": "Gradyan açısı", "en": "Gradient angle" },
+    { "id": "bgImage", "g": "bg", "k": "text", "v": "", "c": "--ds-bg-image", "wrap": "url", "tr": "Arka plan görseli (URL veya yol)", "en": "Background image (URL or path)", "hint": { "tr": "Yerel dosya için tam yol yazabilirsin.", "en": "A full local path works too." } },
+    { "id": "bgImageFit", "g": "bg", "k": "select", "v": "cover", "attr": "data-bg-fit", "tr": "Görsel ölçeği", "en": "Image sizing", "options": [
+      { "v": "cover", "tr": "Kapla", "en": "Cover" },
+      { "v": "contain", "tr": "Sığdır", "en": "Contain" },
+      { "v": "tile", "tr": "Döşe", "en": "Tile" }
+    ] },
+    { "id": "bgPattern", "g": "bg", "k": "select", "v": "none", "attr": "data-bg-pattern", "tr": "Desen türü", "en": "Pattern type", "options": [
+      { "v": "none", "tr": "Yok", "en": "None" },
+      { "v": "dots", "tr": "Nokta", "en": "Dots" },
+      { "v": "grid", "tr": "Izgara", "en": "Grid" },
+      { "v": "diag", "tr": "Çapraz çizgi", "en": "Diagonal lines" },
+      { "v": "plus", "tr": "Artı", "en": "Plus" }
+    ] },
+    { "id": "bgPatternSize", "g": "bg", "k": "range", "v": 22, "min": 8, "max": 90, "step": 2, "u": "px", "c": "--ds-bg-pattern-size", "tr": "Desen ölçeği", "en": "Pattern size" },
+    { "id": "bgWash", "g": "bg", "k": "range", "v": 16, "min": 0, "max": 60, "step": 1, "u": "%", "c": "--ds-bg-wash", "tr": "Marka ışığı yoğunluğu", "en": "Brand wash strength" },
+    { "id": "bgDim", "g": "bg", "k": "range", "v": 0, "min": 0, "max": 70, "step": 2, "u": "%", "c": "--ds-bg-dim", "tr": "Arka plan karartma", "en": "Background dimming" },
+
+    { "id": "radius", "g": "shape", "k": "range", "v": 0, "min": -0.5, "max": 1.4, "step": 0.05, "u": "rem", "c": "--ds-radius", "tr": "Genel köşe yuvarlaklığı", "en": "Corner radius", "hint": { "tr": "0 = temadaki değer, negatif = daha keskin.", "en": "0 = theme value, negative = sharper." } },
+    { "id": "chipRadius", "g": "shape", "k": "range", "v": 0, "min": 0, "max": 999, "step": 2, "u": "px", "c": "--ds-chip-radius", "tr": "Kutucuk / sekme köşesi", "en": "Chip and tab radius" },
+    { "id": "buttonRadius", "g": "shape", "k": "range", "v": 0, "min": 0, "max": 1.6, "step": 0.02, "u": "rem", "c": "--ds-button-radius", "tr": "Düğme köşesi", "en": "Button radius" },
+    { "id": "borderWidth", "g": "shape", "k": "range", "v": 0, "min": 0, "max": 3, "step": 0.25, "u": "px", "c": "--ds-border-w", "tr": "Kenarlık kalınlığı", "en": "Border width" },
+    { "id": "borderStyle", "g": "shape", "k": "select", "v": "solid", "attr": "data-border-style", "tr": "Kenarlık türü", "en": "Border style", "options": [
+      { "v": "solid", "tr": "Çizgi", "en": "Solid" },
+      { "v": "dashed", "tr": "Kesik", "en": "Dashed" },
+      { "v": "dot", "tr": "Noktalı", "en": "Dotted" }
+    ] },
+    { "id": "showBorders", "g": "shape", "k": "bool", "v": true, "attr": "data-borders", "on": "on", "off": "none", "tr": "Kenarlıkları göster", "en": "Show borders" },
+    { "id": "ringWidth", "g": "shape", "k": "range", "v": 0, "min": 0, "max": 6, "step": 0.5, "u": "px", "c": "--ds-ring-w", "tr": "Odak halkası kalınlığı", "en": "Focus ring thickness" },
+    { "id": "ringStyle", "g": "shape", "k": "select", "v": "solid", "attr": "data-ring-style", "tr": "Odak halkası stili", "en": "Focus ring style", "options": [
+      { "v": "solid", "tr": "Dolu", "en": "Solid" },
+      { "v": "dashed", "tr": "Kesik", "en": "Dashed" },
+      { "v": "double", "tr": "Çift", "en": "Double" },
+      { "v": "glow", "tr": "Işıltılı", "en": "Glow" },
+      { "v": "none", "tr": "Yok", "en": "None" }
+    ] },
+    { "id": "ringOffset", "g": "shape", "k": "range", "v": 0, "min": 0, "max": 8, "step": 1, "u": "px", "c": "--ds-ring-offset", "tr": "Odak halkası boşluğu", "en": "Focus ring offset" },
+    { "id": "cardRing", "g": "shape", "k": "bool", "v": true, "attr": "data-card-ring", "on": "on", "off": "flat", "tr": "Kartların ince çizgisi", "en": "Hairline around cards" },
+
+    { "id": "textScale", "g": "type", "k": "range", "v": 100, "min": 80, "max": 140, "step": 2, "u": "%", "raw": true, "c": "--ds-text-scale", "tr": "Yazı boyutu", "en": "Text size" },
+    { "id": "uiFont", "g": "type", "k": "text", "v": "", "c": "--ds-font-sans", "tr": "Yazı tipi", "en": "Font family", "hint": { "tr": "Örn. Segoe UI, Inter, sans-serif", "en": "e.g. Segoe UI, Inter, sans-serif" } },
+    { "id": "monoFont", "g": "type", "k": "text", "v": "", "c": "--ds-font-mono", "tr": "Eş aralıklı yazı tipi", "en": "Monospace font" },
+    { "id": "tracking", "g": "type", "k": "range", "v": 0, "min": -1, "max": 2, "step": 0.05, "u": "px", "c": "--ds-tracking", "tr": "Harf aralığı", "en": "Letter spacing" },
+    { "id": "leading", "g": "type", "k": "range", "v": 0, "min": 0, "max": 0.8, "step": 0.05, "c": "--ds-leading", "tr": "Satır yüksekliği farkı", "en": "Line height offset", "hint": { "tr": "1.45 taban değerine eklenir.", "en": "Added to the 1.45 base." } },
+    { "id": "headingWeight", "g": "type", "k": "select", "v": "0", "c": "--ds-font-strong", "tr": "Başlık kalınlığı", "en": "Heading weight", "options": [
+      { "v": "0", "tr": "Tema", "en": "Theme" },
+      { "v": "400", "tr": "İnce", "en": "Regular" },
+      { "v": "500", "tr": "Orta", "en": "Medium" },
+      { "v": "600", "tr": "Yarı kalın", "en": "Semi-bold" },
+      { "v": "700", "tr": "Kalın", "en": "Bold" },
+      { "v": "800", "tr": "Çok kalın", "en": "Extra bold" }
+    ] },
+    { "id": "numberStyle", "g": "type", "k": "select", "v": "normal", "attr": "data-numbers", "tr": "Sayı hizası", "en": "Number alignment", "options": [
+      { "v": "tabular", "tr": "Eş genişlik", "en": "Tabular" },
+      { "v": "normal", "tr": "Normal", "en": "Proportional" }
+    ] },
+    { "id": "uppercaseLabels", "g": "type", "k": "bool", "v": false, "attr": "data-caps", "on": "labels", "off": "none", "tr": "Etiketleri BÜYÜK HARF yaz", "en": "Show labels in uppercase" },
+
+    { "id": "density", "g": "space", "k": "range", "v": 100, "min": 70, "max": 140, "step": 2, "u": "%", "raw": true, "c": "--ds-density", "tr": "Genel yoğunluk", "en": "Overall density" },
+    { "id": "cardPad", "g": "space", "k": "range", "v": 0, "min": -12, "max": 22, "step": 1, "u": "px", "c": "--ds-card-pad", "tr": "Kart iç boşluğu", "en": "Card padding" },
+    { "id": "cardGap", "g": "space", "k": "range", "v": 0, "min": -10, "max": 24, "step": 1, "u": "px", "c": "--ds-card-gap", "tr": "Kart içi aralık", "en": "Card inner gap" },
+    { "id": "gridGap", "g": "space", "k": "range", "v": 0, "min": -10, "max": 28, "step": 1, "u": "px", "c": "--ds-grid-gap", "tr": "Kartlar arası boşluk", "en": "Gap between cards" },
+    { "id": "rowGap", "g": "space", "k": "range", "v": 0, "min": -6, "max": 18, "step": 1, "u": "px", "c": "--ds-row-gap", "tr": "Satır aralığı farkı", "en": "List row gap offset" },
+    { "id": "sidebarWidth", "g": "space", "k": "range", "v": 252, "min": 180, "max": 360, "step": 4, "u": "px", "use": "js", "tr": "Kenar paneli genişliği", "en": "Sidebar width" },
+    { "id": "railWidth", "g": "space", "k": "range", "v": 68, "min": 48, "max": 96, "step": 2, "u": "px", "use": "js", "tr": "Kıvrılmış panel genişliği", "en": "Collapsed rail width" },
+    { "id": "topbarHeight", "g": "space", "k": "range", "v": 0, "min": 0, "max": 48, "step": 2, "u": "px", "c": "--ds-topbar-h", "tr": "Üst bar yüksekliği farkı", "en": "Top bar height offset" },
+    { "id": "controlScale", "g": "space", "k": "range", "v": 100, "min": 80, "max": 130, "step": 2, "u": "%", "raw": true, "c": "--ds-control-scale", "tr": "Düğme ve kutu yüksekliği", "en": "Button and field height" },
+    { "id": "dialogRadius", "g": "space", "k": "range", "v": 0, "min": 0, "max": 28, "step": 1, "u": "px", "c": "--ds-dialog-radius", "tr": "Uçan pencere köşesi", "en": "Dialog corner radius" },
+    { "id": "iconScale", "g": "space", "k": "range", "v": 100, "min": 70, "max": 150, "step": 2, "u": "%", "raw": true, "c": "--ds-icon-scale", "tr": "İkon boyutu", "en": "Icon size" },
+    { "id": "iconStroke", "g": "space", "k": "range", "v": 0, "min": -0.6, "max": 1.2, "step": 0.1, "c": "--ds-icon-stroke", "tr": "İkon çizgi kalınlığı farkı", "en": "Icon stroke offset" },
+    { "id": "pagePad", "g": "space", "k": "range", "v": 0, "min": -16, "max": 32, "step": 2, "u": "px", "c": "--ds-page-pad", "tr": "Sayfa kenar boşluğu", "en": "Page margin" },
+
+    { "id": "motionOff", "g": "motion", "k": "bool", "v": false, "attr": "data-anim", "on": "off", "off": "on", "tr": "Animasyonları tamamen kapat", "en": "Turn all animations off" },
+    { "id": "motionMs", "g": "motion", "k": "range", "v": 0, "min": 0, "max": 900, "step": 10, "u": "ms", "c": "--ds-motion-ms", "tr": "Tema/geçiş süresi", "en": "Theme and transition time", "hint": { "tr": "0 = temanın kendi değeri.", "en": "0 = the theme's own timing." } },
+    { "id": "motionEase", "g": "motion", "k": "select", "v": "default", "c": "--ds-motion-ease", "tr": "Yumuşatma eğrisi", "en": "Easing curve", "options": [
+      { "v": "default", "tr": "Tema", "en": "Theme" },
+      { "v": "linear", "tr": "Doğrusal", "en": "Linear" },
+      { "v": "ease", "tr": "Yavaşlayan", "en": "Ease" },
+      { "v": "cubic-bezier(0.22, 1, 0.36, 1)", "tr": "Yay", "en": "Spring-like" },
+      { "v": "cubic-bezier(0.7, 0, 0.3, 1)", "tr": "Vurgulu", "en": "Emphasised" }
+    ] },
+    { "id": "routeFade", "g": "motion", "k": "bool", "v": true, "attr": "data-routefade", "on": "on", "off": "none", "tr": "Sayfa geçişinde solma", "en": "Fade between pages" },
+    { "id": "hoverLift", "g": "motion", "k": "bool", "v": true, "attr": "data-lift", "on": "on", "off": "flat", "tr": "Üzerine gelince kartı kaldır", "en": "Lift cards on hover" },
+    { "id": "staggerStep", "g": "motion", "k": "range", "v": 0, "min": 0, "max": 60, "step": 1, "u": "ms", "use": "js", "tr": "Liste kademe adımı", "en": "List stagger step", "hint": { "tr": "0 = temadaki 18 ms, üzeri her satır için bekleme.", "en": "0 = the theme's 18 ms, above that a per-row delay." } },
+
+    { "id": "shadowDensity", "g": "effect", "k": "range", "v": 100, "min": 0, "max": 200, "step": 5, "u": "%", "raw": true, "c": "--ds-shadow-density", "tr": "Gölge yoğunluğu", "en": "Shadow density" },
+    { "id": "shadowColor", "g": "effect", "k": "color", "v": "", "c": "--ds-shadow-color", "tr": "Gölge rengi", "en": "Shadow colour" },
+    { "id": "glassBlur", "g": "effect", "k": "range", "v": 0, "min": -14, "max": 26, "step": 1, "u": "px", "c": "--ds-glass-blur", "tr": "Bulanıklık (blur) farkı", "en": "Blur offset", "hint": { "tr": "0 = cam etkisi 14px.", "en": "0 = the glass default of 14px." } },
+    { "id": "surfaceAlpha", "g": "effect", "k": "range", "v": 100, "min": 40, "max": 100, "step": 2, "u": "%", "raw": true, "c": "--ds-surface-alpha", "tr": "Yüzey saydamlığı", "en": "Surface opacity" },
+    { "id": "glow", "g": "effect", "k": "range", "v": 0, "min": 0, "max": 100, "step": 5, "u": "%", "raw": true, "c": "--ds-glow", "tr": "Işıma", "en": "Glow" },
+    { "id": "saturation", "g": "effect", "k": "range", "v": 100, "min": 0, "max": 180, "step": 5, "u": "%", "raw": true, "c": "--ds-saturation", "tr": "Doygunluk", "en": "Saturation" },
+    { "id": "contrast", "g": "effect", "k": "range", "v": 100, "min": 80, "max": 140, "step": 2, "u": "%", "raw": true, "c": "--ds-contrast", "tr": "Kontrast", "en": "Contrast" },
+    { "id": "grain", "g": "effect", "k": "range", "v": 0, "min": 0, "max": 40, "step": 2, "u": "%", "raw": true, "c": "--ds-grain", "tr": "Film grenli doku", "en": "Film grain texture" },
+    { "id": "softShadow", "g": "effect", "k": "bool", "v": false, "attr": "data-softedge", "on": "on", "off": "none", "tr": "Kart gölgesini yumuşat", "en": "Soften the card shadow" },
+    { "id": "clearChrome", "g": "effect", "k": "bool", "v": false, "attr": "data-clear-chrome", "on": "on", "off": "none", "tr": "Panel arka planını şeffaflaştır", "en": "Make panel backgrounds transparent" },
+
+    { "id": "narrowAt", "g": "layout", "k": "range", "v": 1020, "min": 800, "max": 1700, "step": 20, "u": "px", "use": "js", "tr": "Dar düzen eşiği", "en": "Narrow layout threshold", "hint": { "tr": "Altında iki sütunlar tek sütuna düşer.", "en": "Below this, two columns become one." } },
+    { "id": "narrowOn", "g": "layout", "k": "bool", "v": true, "attr": "data-narrow-on", "on": "on", "off": "off", "tr": "Dar ekranda tek sütun", "en": "Single column on narrow screens" },
+    { "id": "scrollbars", "g": "layout", "k": "select", "v": "thin", "attr": "data-scrollbars", "tr": "Kaydırma çubuğu", "en": "Scrollbars", "options": [
+      { "v": "thin", "tr": "Ince", "en": "Thin" },
+      { "v": "wide", "tr": "Geniş", "en": "Wide" },
+      { "v": "hidden", "tr": "Gizli", "en": "Hidden" }
+    ] },
+    { "id": "maxWidth", "g": "layout", "k": "range", "v": 0, "min": 0, "max": 1800, "step": 20, "u": "px", "c": "--ds-page-max", "tr": "İçerik genişliği limiti (0 = sonsuz)", "en": "Content width cap (0 = unlimited)" },
+    { "id": "dialogWidth", "g": "layout", "k": "range", "v": 0, "min": 0, "max": 900, "step": 10, "u": "px", "c": "--ds-dialog-w", "tr": "Pencere genişliği", "en": "Dialog width" },
+    { "id": "toastPosition", "g": "layout", "k": "select", "v": "auto", "attr": "data-toast", "tr": "Bildirim yeri", "en": "Notification place", "options": [
+      { "v": "auto", "tr": "Otomatik", "en": "Automatic" },
+      { "v": "top", "tr": "Üst sağ", "en": "Top right" },
+      { "v": "bottom", "tr": "Alt sağ", "en": "Bottom right" }
+    ] }
+  ]
+}

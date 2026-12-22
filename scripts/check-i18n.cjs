@@ -53,9 +53,10 @@ const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entr
 });
 const sources = walk(path.join(ROOT, 'src')).filter((f) => /\.(js|jsx)$/.test(f));
 
-/* t('a.b'), tNow('a.b'), lang.t('a.b'), translate(lang, 'a.b') and the dynamic
-   t(`a.b.${x}`) form, where only the literal prefix can be checked. */
-const CALL = /(?:\bt|\btNow|lang\.t|translate)\s*\(\s*(?:lang,\s*)?(?:'([a-z][A-Za-z0-9_.]*)'|`([a-z][A-Za-z0-9_.]*?)\$\{)/g;
+/* t('a.b'), tNow('a.b'), lang.t('a.b'), txt('a.b', 'fallback') — the catalog helper the main
+   process uses for data rows — translate(lang, 'a.b') and the dynamic t(`a.b.${x}`) form, where
+   only the literal prefix can be checked. */
+const CALL = /(?:\btxt|\bt|\btNow|lang\.t|translate)\s*\(\s*(?:lang,\s*)?(?:'([a-z][A-Za-z0-9_.]*)'|`([a-z][A-Za-z0-9_.]*?)\$\{)/g;
 const used = new Map();
 for (const file of sources) {
   const text = fs.readFileSync(file, 'utf8');

@@ -54,7 +54,7 @@ export function DialogContent({ className, children, title, description, footer,
           {(title || description) && (
             <div className="flex shrink-0 items-start gap-3 border-b border-border/70 px-5 py-4">
               <div className="grid gap-1">
-                <DialogPrimitive.Title className="text-[15px] font-semibold tracking-[-0.01em]">
+                <DialogPrimitive.Title data-slot="dialog-title" className="text-[15px] font-semibold tracking-[-0.01em]">
                   {title}
                 </DialogPrimitive.Title>
                 {description ? (

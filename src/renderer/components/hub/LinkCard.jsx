@@ -2,7 +2,9 @@ import { useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { toast } from 'sonner';
 import { api } from '../../lib/api';
+import { staggerDelay } from '../../lib/design';
 import { useT } from '../../lib/i18n';
+import { useNovus } from '../../lib/store';
 import { fmtAgo } from '../../lib/format';
 import { cn } from '../../lib/cn';
 import { openModeLabel } from '../ui/select';
@@ -16,6 +18,7 @@ import { Badge } from '../ui/badge';
  */
 export default function LinkCard({ link, browsers, onOpen, onEdit, onDelete, onToggleFavorite, onDropBefore, index }) {
   const t = useT();
+  const { settings } = useNovus();
   /* HTML5 drag-and-drop is attached to the DOM node on purpose: framer-motion
      owns the `onDragStart`/`onDragEnd` props of its components and would swallow
      these native events. */
@@ -29,9 +32,10 @@ export default function LinkCard({ link, browsers, onOpen, onEdit, onDelete, onT
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, scale: 0.97 }}
-      transition={{ type: 'spring', stiffness: 380, damping: 32, mass: 0.6, delay: Math.min(index * 0.018, 0.14) }}
+      transition={{ type: 'spring', stiffness: 380, damping: 32, mass: 0.6, delay: staggerDelay(settings.design, index) }}
       whileHover={{ y: -3 }}
       draggable
+      data-tile
       data-link-id={link.id}
       className={cn(
         'group relative flex cursor-pointer flex-col gap-3 rounded-xl bg-card/70 p-3.5 ring-1 ring-border/70',
@@ -152,6 +156,7 @@ function useLinkDnd(link, onDropBefore) {
  */
 export function LinkRow({ link, browsers, onOpen, onEdit, onDelete, onToggleFavorite, onDropBefore, index }) {
   const t = useT();
+  const { settings } = useNovus();
   const ref = useLinkDnd(link, onDropBefore);
   const bound = link.browserId ? browsers.find((b) => b.id === link.browserId) : null;
 
@@ -162,7 +167,7 @@ export function LinkRow({ link, browsers, onOpen, onEdit, onDelete, onToggleFavo
       initial={{ opacity: 0, x: -6 }}
       animate={{ opacity: 1, x: 0 }}
       exit={{ opacity: 0 }}
-      transition={{ type: 'spring', stiffness: 420, damping: 34, delay: Math.min(index * 0.01, 0.1) }}
+      transition={{ type: 'spring', stiffness: 420, damping: 34, delay: staggerDelay(settings.design, index, 10, 100) }}
       draggable
       data-link-id={link.id}
       onClick={() => onOpen(link)}

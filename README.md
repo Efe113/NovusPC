@@ -30,13 +30,14 @@ Geliştirme döngüsü:
 ```powershell
 npm run watch:renderer   # vite build --watch             → npm start ayrı pencerede
 npm run dev:live         # vite dev server + electron (--server=http://localhost:5199)
-npm run selftest         # başsız doğrulama (74 kontrol)
+npm run selftest         # başsız doğrulama (99 kontrol)
 npm run shot             # sayfaların + 5 sekme yapısının ekran görüntüsünü shots/'e yaz
 npm run shot tabs        # yalnızca browser-pills/chrome/compact/vertical/switcher.png
 npm run shot omni list   # öneri paneli ve liste görünümü varyantları
 npm run icon             # assets/novus-logo.svg → build/icon.png + icon.ico
 npm run check:icons      # ikon paketinin tam 500 anahtar olduğunu doğrula
 npm run check:i18n       # tr/en anahtar setlerinin ve yer tutucularının eşitliğini doğrula
+npm run logos:engines    # assets/engines/*.svg: 30 resmî arama motoru karosu (ağa çıkmaz)
 ```
 
 Dağıtım (1.0.0): her satır arayüzü önce derler, paketi üretir ve **açıp denetlemeden** geçmez
@@ -106,7 +107,13 @@ düzenlenir, devre dışı bırakılır ve kaldırılır** (geri alma dahil) —
 - Yüklü değilse: yalnızca bilgilendirme — resmî site, sürümler ve repo önerilir;
   hiçbir şey indirilmez veya yazılmaz.
 
-**Performans** — Teşhis, çöp temizliği, başlangıç yöneticisi, süreç yöneticisi, GPU, profiller:
+**Performans** (1.1.0) — **salt bilgi paneli**: bellek, çekirdek, enerji planı (`powercfg`),
+çalışma süresi, disk, ağ ve GPU ölçümleri `boost.js`'ten gelir. Üzerinde hiçbir işlem düğmesi
+yoktur; aşağıdaki kartların tamamı **Onar** sayfasına taşındı
+(`## Performans bilgi paneli ve Onar sayfası (1.1.0)`).
+
+**Onar** (1.1.0) — Çöp temizliği, başlangıç yöneticisi, süreç yöneticisi, GPU, profiller +
+**28 Windows onarımı** ve **Güvenlik Taraması**:
 
 - Gereksiz dosya taraması: kullanıcı temp, Windows temp, Update indirme önbelleği,
   Chrome/Edge/Firefox önbellekleri, thumbnail, crash dökümanları, shader önbelleği,
@@ -136,7 +143,6 @@ düzenlenir, devre dışı bırakılır ve kaldırılır** (geri alma dahil) —
 - **Zamanlanmış temizlik** (0.6.0): haftalık Windows görevi (`NovusHaftalikTemizlik`)
   düşük riskli kullanıcı çöpünü temizler ve başlangıç `.reg` yedeklerini tazeler.
   (0.8.0) Aynı rutin artık **haftalık sistem raporunu** da `reports/` altına yazıyor.
-- Bellek, çekirdek, enerji planı (`powercfg`), çalışma süresi üstteki dört kartta.
 
 > Silme yalnızca çöp klasörlerindedir ve iki kilit olmadan başlamaz: diyaloğun
 > kendisi **ve** "anladım" kutusu; yönetici adımında buna Windows'un UAC onayı
@@ -145,11 +151,14 @@ düzenlenir, devre dışı bırakılır ve kaldırılır** (geri alma dahil) —
 > Süreç kapatma ayrıca onay diyaloğu + `confirm` bayrağı + kritik süreç listesiyle
 > korunur.
 
-**Disk Haritası** (0.6.0) — Sabit disklerin doluluk kartları; bir sürücüye ya da
-seçilen klasöre tıklayınca çocuk klasörler ölçülür ve **treemap** (alan = boyut) +
-"En büyük kalemler" listesi çizilir. Kutuya tıklayıp içine inilir, kırıntı yolu ile
-geri dönülür; dosyalar gezginde gösterilir. Tarama salt okurdur, süre/öğe bütçesi
-dolunca sonuçlar `~` / "kısmi tarama" rozetiyle işaretlenir.
+**Disk Haritası** (0.6.0, 1.1.0'da **baştan çizildi**) — Sabit disklerin doluluk kartları; bir
+sürücüye ya da seçilen klasöre tıklayınca çocuk klasörler ölçülür ve harita **üç biçimde**
+çizilir: **treemap** (alan = boyut) · **halka** (babaya oran) · **çubuk**; üç renkle boyanır
+(sıra/tür/yaş) ve dört sıraya dizilir. Kutuya tıklayıp içine inilir, kırıntı yolu ile geri
+dönülür; dosyalar gezginde gösterilir. Tarama salt okurdur, süre/öğe bütçesi
+dolunca sonuçlar `~` / "kısmi tarama" rozetiyle işaretlenir. 1.1.0 ile eklenen on analiz,
+sistem yiyenler, kullanıcı toplamları, anlık görüntü farkı ve CSV/JSON dışa aktarma
+`## Disk haritasının yeniden tasarımı (1.1.0)` başlığı altında.
 
 **Donanım sağlığı** (0.7.0) — Aynı sayfada batarya yıpranması (tasarım / dolu kapasite),
 sürücü bazında durum + SSD/HDD ayrımı ve SSD TRIM anahtarı. `## Donanım sağlığı (0.7.0)`.
@@ -158,10 +167,12 @@ sürücü bazında durum + SSD/HDD ayrımı ve SSD TRIM anahtarı. `## Donanım 
 Steam; arama, favori, tek tıkla aç), **oyun kütüphanesi** (0.7.0), **uygulama güncelleme
 kartı** (0.9.0; 1.0.0'da kurulumu **kapanışa** alabiliyor), klavye haritası ve sıradaki sürüm kartları.
 **İkon Kütüphanesi** — 500 anahtarlık Novus ikon seti (12 grup) ve gerçek marka logoları.
-**Ayarlar** — Tema, açılış davranışı, **arayüz dili** (0.9.0), **sekme oturumu** (1.0.0),
+**Ayarlar** — Tema, **Tasarım Stüdyosu** (1.1.0: 80 arayüz ölçüsü), **reklam engelleyici** ve
+**ses yükseltici** (1.1.0), açılış davranışı (+ açılışta tepsi, 1.1.0), **arayüz dili** (0.9.0),
+**sekme oturumu** (1.0.0),
 hedef tarayıcı, **sekme yapısı seçici**, kısayol listesi, **arama motoru yönetimi**
-(ekle / düzenle / kaldır / geri al / sıfırla), **yedekleme & sistem raporu** (0.7.0),
-**sistem tepsisi** (0.8.0), sistem bilgisi.
+(ekle / düzenle / kaldır / geri al / sıfırla), **yedekleme & sistem raporu** (0.7.0;
+1.1.0'da **yedek karşılaştırma**), **sistem tepsisi** (0.8.0), sistem bilgisi.
 
 ## Çöp temizleyici (0.3.0 → 0.4.0)
 
@@ -557,7 +568,7 @@ yarısını yapar: `exportWeeklyReport()`.
 
 ### Arayüz dili (i18n)
 
-- Sözlük `src/shared/locales/{tr,en}.json`: **1220 anahtar**, iki dilde aynı anahtar kümesi ve
+- Sözlük `src/shared/locales/{tr,en}.json`: **1643 anahtar**, iki dilde aynı anahtar kümesi ve
   aynı `{yerTutucu}` adları. Aynı dosya **hem ana süreçte** (`require`) **hem arayüzde**
   (`@shared` alias → Vite) okunduğu için çevirinin iki yere yazılması — yani sapması — mümkün
   değil; `--selftest` anahtar ve yer tutucu eşitliğini zaten bu yüzden tarıyor.
@@ -671,7 +682,8 @@ yarısını yapar: `exportWeeklyReport()`.
   getirir. Aynı denetim manifest adresi (`latest.yml`) ile de yapıldı: iki kaynağın bildirdiği
   özetler de makinede üretilen kurulum dosyasının baytlarıyla birebir tuttu.
 - **Paketlenmiş haliyle doğrulandı**: `release/win-unpacked/Novus.exe --selftest` **74/74**
-  geçiyor (çıkış kodu 0). Paketlenmiş koşuda `packaging` kontrolü depo sözleşmesini değil
+  geçiyor (çıkış kodu 0; 1.1.0 ile doğrulama sayısı 99'a çıktı, paket yeniden alınırken aynı
+  kontrol tekrar koşar). Paketlenmiş koşuda `packaging` kontrolü depo sözleşmesini değil
   **arşivin kendisini** denetler: asar içindeki manifestin sürümü `app.getVersion()` ile aynı,
   kabuğun sekiz JS dosyası asar'dan okunup **çözümleniyor**, iki sözlük 1000+ anahtarla
   geliyor, `index.html` bundle'ı bağlıyor ve `clean-elevated.ps1` asar **dışında** duruyor.
@@ -746,9 +758,226 @@ yarısını yapar: `exportWeeklyReport()`.
 - **Kancalar metne değil işarete bağlı**: doğrulama ve ekran görüntüsü kancaları
   `data-hub-mode`, `data-select="layout"`, `data-sidebar-expand` gibi kararlı nitelikleri
   okur. Etiketler çeviridir; testin İngilizce modda da aynı düğmeyi bulması gerekir.
-- Sırada (yol haritası `rd.mainTexts`): ana sürecin **katalog verisi** — çöp hedefi
-  adları, süreç etiketleri, motor kategorileri ve 500 satırlık ikon sözlüğü. Bunlar
-  arayüz süsü değil **aranan veri**, bu yüzden ayrı bir adım olarak bırakıldı.
+- 1.1.0'da kapandı: ana sürecin **katalog verisi** de sözlüğe taşındı (`rd.mainTexts`) — çöp
+  hedefi adları, süreç etiketleri ve ikon seti başlıkları artık `src/shared/locales/*.json`
+  içinde yaşıyor. Bunlar arayüz süsü değil **aranan veri**, bu yüzden ayrı bir adım olarak
+  bırakılmıştı.
+
+## İki hata: sekme adresi ve tam ekran ölçüsü (1.1.0)
+
+- **Yeni sekme kendi adresiyle açılır**: `src/main/tabs.js → createTab` adresi tek bir yerde
+  çözer (`resolveAddress`) ve sekmenin kendi hesabına yüklediği ilk şey bu çözülmüş adrestir.
+  Şeritteki yansıtılmış adres çubuğunun ya da o an görünen sayfanın adresi, yeni atanan sekmenin
+  adresinin yerine geçemez; `activate: false` artık sekmeyi gerçekten arka planda açar. Şemasız
+  yazılan hedef (`github.com/x`) `https://` alır, çünkü `loadURL` şemasız hedefi reddedip sekme
+  ilk açılan adresle kalıyordu.
+- **Tam ekrandan çıkış eski ölçüyü geri verir**: `setFullScreen(false)` bu Electron yapısında
+  yalnızca bayrağı temizler, pencere gerilmiş olduğu ekran boyutunda kalır; sekme geçişlerinde kabuk
+  görünümü güncel ölçüye göre yeniden ölçtüğü için "çıktığımda pencere devasa kaldı" davranışı
+  doğardı. `src/main/window-fullscreen.js` pencere normal durumdayken ölçüyü
+  (`x, y, width, height` + `maximized`) sürekli not eder ve çıkışta geri uygular. Bu yapı
+  `enter-fullscreen`/`leave-fullscreen` olaylarını hiç yayınlamadığından durum pencerenin kendinden
+  okunur; `resize` güvenilir sinyaldir (yerel `Esc` ve F11 menü kısayolu istek yollarını baypas
+  eder). Büyütülmüş pencere büyütülmüş döner.
+
+## Yol haritasının kapatılması (1.1.0)
+
+Başlatıcıdaki yol haritası kartının dört maddesi artık işaretli değil, çalışıyor:
+
+- **`rd.mainTexts`**: çöp hedefleri, süreç adları ve ikon seti etiketleri sözlüğe taşındı
+  (`src/shared/locales/*.json` → `junk.*`, `proc.*`, `iconGroup.*`); ana süreç ile arayüz aynı
+  dosyayı okur.
+- **`rd.autostart`**: `settings.launchOnBoot` + `trayOnStart` Windows oturum açma kaydını
+  birlikte yazar (`app.setLoginItemSettings`, argüman olarak `TRAY_LAUNCH_ARG`); Novus açılışta
+  tepsiye küçülüp sessizce bekler. Anahtar kapatıldığında kayıt da silinir.
+- **`rd.backupDiff`**: `src/main/backup.js → diff` iki yedeği ya da bir yedeği canlı profilyle
+  karşılaştırır; Ayarlar → Yedek kartı `backup:diff` üzerinden eklenen/çıkan/değişen anahtarları
+  sayımla gösterir.
+- **`rd.narrowLayout`**: `narrowOn` + `narrowAt` (Tasarım Stüdyosu) — pencere eşiğin altına inince
+  sayfalar tek sütuna geçer.
+
+## Tasarım Stüdyosu (1.1.0)
+
+Ayarlar → **Tasarım Stüdyosu**: koyu/açık tema seçiminin ötesinde arayüzü ölçüleriyle değiştiren
+**80 ayar**, sekiz grupta. Tek tanım kaynağı `src/shared/design-tokens.json`; ayar kontrolleri bu
+tablodan üretilir, yani yeni bir token eklemek arayüze kod yazmayı gerektirmez.
+
+| Grup | Adet | Token örnekleri |
+| --- | --- | --- |
+| Renk | 16 | `accent`, `accentText`, `brandA/B/C`, `canvas`, `surface`, `ink`, `line`, `focus`, `danger/good/warn` |
+| Arka plan | 11 | `bgMode` (renk · gradyan · görsel · desen), `bgSolid`, `bgGradA/B` + `bgGradAngle`, `bgImage` + `bgImageFit`, `bgPattern` + `bgPatternSize`, `bgWash`, `bgDim` |
+| Biçim | 10 | `radius`, `chipRadius`, `buttonRadius`, `borderWidth/Style`, `showBorders`, `ringWidth/Style/Offset`, `cardRing` |
+| Yazı | 8 | `textScale`, `uiFont`, `monoFont`, `tracking`, `leading`, `headingWeight`, `numberStyle`, `uppercaseLabels` |
+| Ölçü | 13 | `density`, `cardPad`, `cardGap`, `gridGap`, `rowGap`, `sidebarWidth`, `railWidth`, `topbarHeight`, `controlScale`, `iconScale`, `iconStroke`, `pagePad` |
+| Hareket | 6 | **`motionOff`** (animasyonlar tamamen kapalı), `motionMs`, `motionEase`, `routeFade`, `hoverLift`, `staggerStep` |
+| Efekt | 10 | `shadowDensity`, `shadowColor`, `glassBlur` (saydamlık), `surfaceAlpha`, `glow`, `saturation`, `contrast`, `grain`, `softShadow`, `clearChrome` |
+| Sayfa | 6 | `narrowOn` + `narrowAt`, `scrollbars`, `maxWidth`, `dialogWidth`, `dialogRadius`, `toastPosition` |
+
+- **Kalıcı ve anında**: değerler `store.js → settings.design` içinde yaşar;
+  `src/renderer/lib/design.js` token'ları CSS değişkenine çevirir ve tema değişiminde olduğu gibi
+  hiçbir yeniden yükleme gerekmeden ekrana yansır.
+- **Güvenlik kapısı**: `src/main/design.js → sanitize / resolve` elle düzenlenmiş bir
+  `novus-data.json`'ın ya da içe aktarılan yedeğin stil özelliğine rastgele metin sızdırmasını
+  engeller (renk ve serbest metin kalıpları, sayı kenarları). Varsayılanla aynı değer **saklanmaz**;
+  dokunulmamış stüdyo profil şişirmez. "Değiştirilenleri geri al" tek tuşla tabloya döner.
+
+## Yerleşik reklam engelleyici (1.1.0)
+
+`src/main/adblock.js`: gömülü sekmelerin paylaştığı ağ yığınına (`session.webRequest.onBeforeRequest`)
+bağlı, **AdBlock Plus sözdiziminde** bir filtre listesi motoru. Ağdan hiçbir şey indirilmez; hazır
+kural seti `src/shared/adblock-rules.txt` içindedir (173 kural) ve gerçek EasyList/EasyPrivacy
+dosyasını isteyen Ayarlar kartından kendisi içe aktarır.
+
+- **Desteklenen sözdizim**: `||domain^` (alan adı ve alt alanları), `|https://…` (başlangıç
+  çapası), düz alt dize, `/regex/`, `@@istisna` (blokladığı kuralı yener), `$script,image,xmlhttprequest…`
+  tür kısıtı, `$third-party`, `##.seçici` kozmetik kural. `$domain=…` **bilinçli olarak
+  desteklenmez**: kural tahmin edilmez, atılır ve `dropped` sayacında görünür.
+- **Sayım**: oturum sayacı bellekte, ömür boyu toplam `adBlock.total` en fazla birkaç saniyede bir
+  yazılır; kart en çok takılan üst alan adlarını da listeler.
+- **Kozmetik**: `dom-ready` her yeni belgede `applyCosmetics` çağırır, böylece engellenen reklamın
+  bıraktığı boş çerçeve de gizlenir; liste sonradan içe aktarılsa bile sekme bir sonraki yüklemede
+  yakalar.
+- Ayarlar → Reklam Engelleyici: ana anahtar, elle tek kural ekleme/silme, liste içe aktarma,
+  sayaç sıfırlama. `--selftest` hem kural derlemesini hem `window.novus.adBlock` köprüsünü doğrular.
+
+## Yerleşik ses yükseltici (1.1.0)
+
+`src/main/audio.js`: gömülü sekmedeki `<audio>` / `<video>` öğelerini **Web Audio GainNode** üzerinden
+geçiren, %100 tavanını aşan yükseltici. Sayfanın kendi ses düğmesi olmayan sitelerde de çalışır, çünkü
+düğme ses grafiğine dokunur.
+
+- **Sekme başına düzey** (%100–%400) ve **genel anahtar + ana düzey** (%100–%200); taşma
+  yapmasın diye gain'in arkasında sınırlayıcı (limiter) var.
+- **Dürüst sınırlar** (dördü de Chromium'un, hepsi sekme bazında arayüze bildirilir): betik üst
+  çerçevede çalışır, reklam iframe'inin kendi sesi kalır; `createMediaElementSource` tek yönlüdür —
+  %100'e dönmek o öğe için gain'i baypas eder, kesin çıkış yeniden yükleme; `crossOrigin` olmadan
+  gelen çapraz-kök akısı **karartılmış (tainted)** sayılır ve Web Audio böyle bir öğeyi sessiz
+  çizer — bu öğeler saptanıp atlanır, yükseltme asla sayfayı susturmaz; AudioContext kullanıcı
+  etkileşimi ister, izin vermeyen belge düzeyi tutup ilk tıklamada uygular.
+- **Kalıcılık**: `audio: { enabled, master, remember }` — açık bir sekmeyin canlı düzeyi yazılmaz,
+  sekme yaşadığı sürece bellekte yaşar; **alan adı başına** düzey `store.js`'e gecikmeli (600 ms)
+  yazılır. Ayarlar → Ses Yükseltici kartında ana anahtar, ana düzey, her açık sekmenin kaydırıcısı,
+  "bu site için hatırlanan" listesi ve %100'e dön düğmesi var.
+
+## Performans bilgi paneli ve Onar sayfası (1.1.0)
+
+- **Performans artık salt bilgi**: `src/renderer/pages/BoostPage.jsx` yalnızca sistemin şu anki
+  durumunu söyler — CPU, RAM, disk, ağ, GPU, güç planı ve `boost.js`'ün ürettiği ölçümler. Üstünde
+  hiçbir işlem düğmesi yok; hiçbir düğme bir şeyi silmez, kapatmaz, yeniden başlatmaz.
+- **Onar sayfası** (`src/renderer/pages/RepairPage.jsx`, kenar çubuğunda `repair`): Performans'tan
+  taşınan dört blok — çöp temizleyici, görev yöneticisi (sonlandırma + öncelik), oyun güçlendirme
+  ve başlangıç yöneticisi — artı **28 onarım**.
+- Katalog `src/shared/repair-catalog.json` içinde yaşar: yedi grup (ağ 5, güncelleme 3, sistem 5,
+  hizmetler 3, disk 3, önbellek 7, güvenlik 2), dört tür (`command`, `power`, `inspect`, `files`),
+  üç risk düzeyi (düşük 12, orta 12, **yüksek 4**). 19 satır yönetici ister, 6'sı yeniden
+  başlatma uyarısı taşır, hepsinde `undo` (geri alma) metni ve iki dilli başlık/açıklama vardır.
+  DNS önbelleği, Windows Update bileşenleri, SFC/DISM, Winsock, hosts, chkdsk, dizin yapılandırması,
+  önizleme/font/miniatur önbellekleri, BITS, sürücü deposu, hizmet başlangıç türleri bu 28'in
+  bir kısmı.
+- **Dört kilit** (`src/main/repair.js → gate`, sıra `cleaner.js` ile aynı): ① **yalnızca kimlik** —
+  arayüz katalog kimliği gönderir, yürütülebilir/defter yolu/klasör adını asla kendisi söylemez;
+  ② **onay** — her satır `confirm: true` ister, `risk: high` satırları ek olarak diyaloktaki
+  "anladım" kutusunun `ack: true`'sunu ister; ③ **yönetici** — `admin` satırları yükseltme
+  denetimi başarısızsa reddeder ve **yükseltme burada hiç istenmez** (UAC yolu tek yerde,
+  `cleaner.js`'te yaşar); ④ **deneme modu** — `--selftest` altında yalnız `probe` işaretli
+  (salt okunur) satırlar çalışabilir, doğrulama geçen bir kullanıcı güvenlik duvarını sıfırlayamaz.
+- **Sonuç raporu**: her çalıştırma (retler dahil) `store.repairLog`'a tek satır düşer; ham komut
+  çıktısı yalnız yanıtta bulunur, diske hiç yazılmaz (`sfc /scannow` yüzlerce kB üretebilir ve
+  veri dosyası her yazımda baştan yazılır). Kart, çıkış kodu, bulunanlar ve `undo` metniyle
+  birlikte ekranda rapor olarak okunur.
+
+## Güvenlik Taraması (1.1.0)
+
+Onar sayfasının altındaki `src/renderer/components/repair/SecurityScan.jsx` bloğu,
+altı katmanı sırayla çalıştıran tek bir tarama akışıdır (`src/main/security.js`). Hiçbir şey
+indirmez: imza seti uygulamayla gelen `src/shared/security-signatures.json`'dır.
+
+| Katman | Sorduğu soru |
+| --- | --- |
+| **posture** | Makinenin kendi koruması açık mı: Defender anlık denetimi ve tanı yaşı, davranış
+  izleme, kayıtlı antivirüs, üç güvenlik duvarı profili, UAC, otomatik güncelleme, WDigest, LSA
+  koruması, gizli uzantılar, RDP, konuk hesabı, SMBv1 |
+| **signatures** | Bilinen zararlı adları: 15 kılık değiştirme (sistem ikiliği olamayacağı yerde
+  koşuyor), 15 harf hatası (typo) adı, 27 yaygın risk aracı, 18 fidye notu adı + kullanıcının
+  yapıştırdığı her SHA-256. Bir dosya "sistem ikili" iddia ediyorsa hash'i System32'deki
+  örnekle kıyaslanır — çevrimdışı çalışan doğrulanabilir test |
+| **startup** | Oturum açmada okunan kalıcılık noktaları: Run anahtarları ve Başlangıç
+  klasörlerinden IFEO Debugger, AppInit_DLLs, yazıcı monitörleri ve LSA paketlerine kadar —
+  Görev Yöneticisi'nin hiç göstermediği anahtarlar |
+| **processes** | Koşan her sürecin imaj yolu, yayımcısı ve Authenticode durumu; eşleşmeyen,
+  diskte bulunmayan, düşük güvenliler ve dinleyen süreçler ayrı bildirilir |
+| **hosts** | hosts dosyası tutarlılığı: boş Microsoft dosyasından farklar, banka/arama/posta
+  adlarının sinkhole dışında bir yere dönmesi, boyut, nitelikler ve yanındaki services dosyası |
+| **files** | Düşük güven klasörlerde bütçeli gezinme: şüpheli uzantılar (exe, dll, sys, scr,
+  vbs, js, ps1, hta …) ve imzaları/entropy'si denetlenir |
+
+- **Salt okur**: modül hiçbir şeyi silmez, taşımaz, sonlandırmaz; tek yazdığı
+  `store.securityLog` ve `store.securityRules` (yapıştırılan hash'ler + "bir daha gösterme"
+  listesi). Buluntuyu Explorer'da göstermek kullanıcının tıkladığı `sys:revealPath` üzerinden gider.
+- **Arayüzden yol gelmez**: katmanlar kimlikle çağrılır, dosya yolları yalnız ana süreçten arayüze
+  metin olarak akar. PowerShell'e verilen aday listesi rastgele dosya adlarını tırnak içinde
+  taşıyamayacağı için geçici dosyaya yazılır ve geri okunur.
+- Süreç imzası, `pathTrust` (klasör güveni), `entropy`/`looksRandom` (rastgele ad sezgisi) ve
+  `postureState` gibi ham ayrıştırıcılar `--selftest`'te ayrı ayrı doğrulanır; tarama akışının
+  kendisi de canlı arayüz kontrolünden geçer.
+
+## Disk haritasının yeniden tasarımı (1.1.0)
+
+Sayfa baştan çizildi (`src/renderer/pages/DiskPage.jsx` +
+`src/renderer/components/disk/{DiskMap,Analyses,SystemCards}.jsx`), motor `src/main/disk.js` içinde
+bütçeli, **salt okur** yardımcı işlevlerle doldu. Aynı tarama üç biçimde çizilir, üç renkle
+boyarır, dört sıraya dizilir: **treemap · halka (rings) · çubuk (bars)** / **sıra · tür · yaş** /
+**boyut · ad · yaş · tür**. Halka görünümü, bir klasörün gerisine oranla *ne kadar küçük* olduğunu
+gösteren tek biçimdir; alanı kare büyüyen treemap bunu saklar. Halkada dış yayı ~3 px'in altında
+kalan dilim çizilmez, "Diğer" kutusuna katılır.
+
+1. **Akan tarama**: `scanFolder({ onProgress })` her kalem bitince `disk:progress` ile bir bildirim
+   yollar; harita tarama sürerken dolar, `data-disk-busy` arayüzün dürüst "çalışıyor" işaretidir.
+2. **Bütçe düğmesi** (4 sn / 9 sn / 20 sn): hem taramanın hem her analizin süresi; aşımda kalem
+   `partial`, tarama `truncated` kalır ve `~` rozetiyle söylenir.
+3. **Eşik (min %)** ve **dosya gizleme**: yalnızca çizimi etkiler, ölçülen toplam hiç kıpırdamaz.
+4. **Tür dağılımı**: uzantı tablosundan 11 kova (video, ses, görsel, arşiv, program, belge, kod,
+   yazı tipi, günlük, diğer, klasör); kovaya tıklayınca arkasındaki dosyalar listelenir.
+5. **En büyük dosyalar**: klasör mü dosya mı ayrımıyla, tam yolla.
+6. **Kopya avı**: boyut → baş+son hash → tam hash (yalnızca eşleşen boyutlarda), "boşa giden alan"
+   toplamı; emniyet için hiçbir dosyayı silmez.
+7. **Boş klasörler**: treemap'in asla çizemeyeceği 0 B dizinler, ebeveyn yoluyla.
+8. **Son yazılanlar**: gün penceresi 1–365 arasına kırpılır; "saat önce" etiketiyle listelenir.
+9. **Sistem yiyenler**: 20 kalem (hiberfil/pagefile/swapfile, MEMORY.DMP, WinSxS, Installer, WU
+   indirme/DataStore, Delivery Optimization, Temp, sürücü deposu, geri dönüşüm kutusu...); her satır
+   kendi girdi ve zaman payını alır — tek bir dev WinSxS yürüyüşü gerideki
+   her satırı "0 B / yok" yalanına düşüremez. Ölçülemeyen satır `locked`/`partial` der, ve
+   onarılabilir satır doğrudan **Onar** sayfasındaki eş kimliğe bağlanır.
+10. **Kullanıcı toplamları**: `C:\Users` altında hesap başına işgal (Default/Public elenir).
+11. **Anlık görüntü + fark**: her tam tarama `store.diskSnapshots`'a kök başına tek satır olarak
+    yazılır; "bu klasör ne büyüdü" sorusu önceki kayıtla karşılaştırılır, silinen/ilk kez görülen
+    kalemler işaretlenir.
+12. **Dışa aktarma**: `disk:export` CSV (Excel) ya da JSON (hata raporu) dosyasını *kaydet
+    diyaloğunun verdiği yola* yazar — motor asla kendi klasörünü uydurmaz, yazamadığında sesiz
+    kalmaz.
+13. **Doğrudan bağlantı**: `#/disk?path=<klasör>` sayfası o klasörde açar (bir klasörün
+    bağlantısını paylaşma ve doğrulama senaryoları için); tek seferlik okunur, yeniden çizim
+    taramayı yeniden başlatmaz.
+
+## Arama motoru ikonları: resmî markalar (1.1.0)
+
+- Her yerleşik motorun kendi dosyası var: `assets/engines/<motor>.svg` (30 dosya). Dosyalar
+  **gerçek marka vektörleridir**: `simple-icons` paketinden alınır, marka renk plakasıyla 24×24
+  karoya yerleştirilir; vektörü çevrimdışı bulunamayan birkaç marka marka renginde harf plakası alır.
+- `npm run logos:engines` (`scripts/engine-logos.cjs`) dosyaları yazar; **ağa çıkmaz**, yalnızca kurulu
+  paketi okur, bu yüzden tekrarlanabilir.
+- `src/renderer/components/icons/engine-logos.js` bu dosyaları içe aktarır ve `EngineLogo`
+  artık SVG'yi satır içi çizmek yerine `<img src>` ile **dosyanın kendisini** çizer. Elle eklenen
+  motorlar hostname'in markasına, o da yoksa harf karosuna düşer.
+- `vite.config.mjs → assetsInlineLimit` `engines/*.svg` dosyalarını gömme dışı tutar: karolar
+  `dist/renderer/assets/` içinde gerçek dosya olarak durur ve kullanıcı
+  `assets/engines/bing.svg`'yi Microsoft'un yayımladığı logoyla değiştirip **derleme yapmadan**
+  sonucu görür. CSP `img-src app://*` ile zaten izinli; `app://` şeması dosyayı servis eder.
+- Doğrulama: `engine logos: one brand file per built-in engine…` kontrolü dosya başına boyut
+  bildirimini (`width="24" height="24"` — yalnızca `viewBox` içeren SVG `<img>`'de 0×0 çözülür),
+  marka adını taşıyan `<title>`'ı, betik/dış bağlantı yasağını ve iki motorun aynı logoyu
+  paylaşmadığını denetler; arayüz kontrolü ise 30 logonun gerçekten çizildiğini (decode olduğunu),
+  her motorun kendi dosyasına bağlandığını ve üst çip şeridinde harfli plaka kalmadığını doğrular.
 
 ## Komut paleti (Ctrl K)
 
@@ -849,6 +1078,8 @@ yaptığı: **menü açıkken gömülü sayfa kenara alınır**.
 ```
 src/main/
   index.js      pencere, menü, --selftest / --shot / --server modları
+  window-fullscreen.js  tam ekran ölçü bekçisi (1.1.0): normalken x/y/w/h + maximized not eder,
+                        çıkışta (F11, Esc, menü, sekme geçişi) geri uygular
   tray.js       sistem tepsisi: saf menü şablonu, kapatma kararı, haftalık rapor kısayolu
   protocol.js   ayrıcalıklı app://novus şeması (derlenmiş ES modulleri yüklemek için)
   browsers.js   tarayıcı keşfi (registry + bilinen yollar)
@@ -861,6 +1092,12 @@ src/main/
   procs.js      süreç listesi, öncelik, korumalı sonlandırma, oyun anahtarları
   apps.js       Başlat menüsü + Steam taraması, kimlikle açma
   disk.js       disk alanı haritası (sürücüler, bütçeli klasör taraması, junction atlama)
+                + 1.1.0: akan ilerleme, on analiz, sistem yiyenler, anlık görüntü/fark, CSV/JSON
+  design.js     Tasarım Stüdyosu kapısı: 80 token'ı sanitize edip çözer, varsayılanı saklamaz (1.1.0)
+  adblock.js    AdBlock Plus sözdizimli filtre listesi motoru + sayaç + kozmetik (1.1.0)
+  audio.js      Web Audio GainNode yükselticisini gömülü sekmeye enjekte eder (1.1.0)
+  repair.js     onar kataloğunun yürütme motoru + dört kilit + repairLog (1.1.0)
+  security.js   altı katmanlı, salt okur güvenlik taraması + securityLog/securityRules (1.1.0)
   gpu.js        grafik adaptörü + sürücü sürümü/durumu algılama + çevrimiçi denetim
   profiles.js   oyun profilleri: izleyici, otomatik öncelik, geçici Game DVR kuralı, aday sınıflandırıcı
   schedule.js   haftalık görev XML'i, .reg yedekleri, güvenli zamanlanmış temizlik
@@ -876,26 +1113,37 @@ src/main/
   store.js      %APPDATA%\Novus\novus-data.json (atomik yazım, eski veriyi taşır; 1.0.0'da
                 `session` ve `pendingInstall` alanları da burada yaşar)
   ipc.js        tüm IPC uçları
-  selftest.js   74 doğrulama (main + canlı arayüz probe'ları)
+  selftest.js   99 doğrulama (main + canlı arayüz probe'ları)
   win/registry.js  `reg export` tabanlı, UTF-16 güvenli registry okuyucu (REG_EXPAND_SZ dahil)
   win/clean-elevated.ps1  yönetici adımı yardımcısı (id → yol tablosu, UAC, sonuç/ilerleme)
-src/shared/locales/  tr.json + en.json (1220 anahtar; ana süreç ve arayüz aynı dosyayı okur)
+src/shared/         locales/tr.json + locales/en.json (1643 anahtar; ana süreç ve arayüz aynı
+                    dosyayı okur) · design-tokens.json (80 token, sekiz grup) ·
+                    adblock-rules.txt (173 hazır kural) · repair-catalog.json (28 onarım, iki dilli)
+                    · security-signatures.json (uygulamayla gelen imza seti)
 src/preload/    contextBridge → window.novus
 src/renderer/   React arayüzü (App.jsx, main.jsx)
   components/   shell/ (Sidebar, TopBar, CommandPalette, AppShell), browser/ (TabStrip:
                 5 sekme yapısı + LayoutPreview + sürükle-bırak + sağ tık menüsü), boost/
                 (JunkCleaner, StartupManager, GameBoost, ProcessList, GpuDrivers,
-                ScheduledClean, GameProfiles, NetDiag), AppLauncher, GamesLibrary, ui/, hub/, icons/,
-                UpdateCard (güncelleme kartı) + LanguageGate (ilk açılış sorusu) — 0.9.0
+                ScheduledClean, GameProfiles, NetDiag), disk/ (DiskMap: treemap · halka · çubuk;
+                Analyses, SystemCards, HealthCard), repair/ (RepairCatalog, SecurityScan) — 1.1.0,
+                AppLauncher, GamesLibrary, ui/, hub/, icons/ (+ engine-logos.js: 30 resmî marka
+                dosyasını içe aktarır), UpdateCard (güncelleme kartı) + LanguageGate (ilk açılış
+                sorusu) — 0.9.0
   lib/          store, router (hash), omni, actions, api, nav, format, bus, cn, treemap,
                 overlay (açık popup sayacı), fullscreen (0.7.0 tam ekran durumu),
-                i18n (0.9.0: useT / tNow / setLang, sözlük aboneliği)
-  pages/        Hub, Browser, Search, Stream, Boost, Disk, Launcher, Icons, Settings
-                (Settings'te 1.0.0: SessionCard — kayıtlı şerit + anahtar + "Kaydı temizle")
+                i18n (0.9.0: useT / tNow / setLang, sözlük aboneliği),
+                design (1.1.0: tokenları CSS değişkenine çevirir, <html> üstüne anında yazar)
+  pages/        Hub, Browser, Search, Stream, Boost, Repair, Disk, Launcher, Icons, Settings
+                (Settings'te 1.0.0: SessionCard — kayıtlı şerit + anahtar + "Kaydı temizle";
+                1.1.0: DesignStudioCard, reklam engelleyici, ses yükseltici ve yedek karşılaştırma
+                kartları · Repair: Performans'tan taşınan dört blok + 28 onarım + Güvenlik Taraması)
   styles/       globals.css (Tailwind v4 tema + utility'ler)
 scripts/        shots.cjs, make-icon.cjs, check-icons.cjs, check-i18n.cjs, check-dist.cjs,
+                engine-logos.cjs (1.1.0: marka karolarını üretir, ağa çıkmaz),
                 probe-stream.js, inspect-browsers.js
-assets/         novus-logo.svg
+assets/         novus-logo.svg · brand/ (Novus Stream işareti) · engines/ (1.1.0: 30 resmî marka
+                karosu — bundle'a gömülmez, `app://` üzerinden dosyanın kendisi servis edilir)
 build/          icon.png / icon-<size>.png / icon.ico (electron-builder için hazır)
 dist/renderer/  vite çıktısı (index.html + assets/novus.js + novus.css) — üretilir, commit'lenmez
 release/        electron-builder çıktısı (Setup/Portable .exe + latest.yml + win-unpacked)
@@ -917,11 +1165,12 @@ eski `%APPDATA%\PCperform\pcperform-data.json` varsa bağlantılar/motorlar/ayar
 ## Doğrulama
 
 ```powershell
-npm run selftest    # === 74/74 passed ===
+npm run selftest    # === 99/99 passed ===
 npm run shot        # shots/{hub,browser,search,stream,boost,disk,launcher,icons,settings,palette}.png
                     # + browser-{pills,chrome,compact,vertical,switcher}.png
 npm run shot dropdown  # sekme yapısı menüsü: gömülü sayfa açıkken menüyü yutuyor mu
-npm run shot boost    # çöp kartı + başlangıç yöneticisi + oyun güçlendirme
+npm run shot boost    # 1.1.0'dan itibaren salt bilgi paneli (işlem düğmesi yok)
+npm run shot repair   # Onar sayfası: onar kataloğu, çöp kartı, başlangıç yöneticisi
 npm run shot junk     # onay diyaloğu (silme düğmesine asla basılmadan çekilir)
 npm run shot uac      # yönetici adımı diyaloğu (UAC hiç tetiklenmeden)
 npm run shot diskmap gpu profiles engines  # 0.6.0: harita, sürücü kartı, profiller, motor tablosu
@@ -933,12 +1182,20 @@ npm run shot netdiag detect health backup games  # ağ, otomatik algılama, sağ
 npm run shot tray weekly detached  # 0.8.0: tepsi kartı, haftalık rapor anahtarı, ayırma rozeti
 npm run shot update lang langgate  # 0.9.0: güncelleme kartı, dil kartı, ilk açılış sorusu
 npm run shot session updatequeued  # 1.0.0: sekme oturumu kartı, kurulum sırası
+npm run shot repair design adblock audio repairdialog  # 1.1.0: Onar sayfası, stüdyo, engelleyici, yükseltici, onay diyaloğu
+npm run shot diskring diskbars eaters security  # 1.1.0: halka/çubuk haritası, sistem yiyenler, tarama kartı
 ```
+
+**Çizilen sayfa denetlenir** (1.1.0): `--page=` değeri `src/main/index.js → SHOT_PAGES` listesinde
+yoksa kabuk sessizce `#/hub`'a düşüyor ve ekran görüntüsü **yazılıyordu** — yani yanlış sayfayı
+doğru diye belgeleyen bir tuzak. Onar sayfası eklendiğinde tam olarak bu oldu. Artık kare
+alınmadan önce çizilen rota (`[data-page]`) istenenle karşılaştırılır; tutmazsa dosya hiç
+yazılmaz ve `shots.cjs` koşuyu FAILED sayar.
 
 Selftest mağazayı, URL çözümlemeyi, 30 motorluk kataloğu, operatör ayrıştırma + zaman
 penceresi + derin arama planını, motor argv'lerini, tarayıcı keşfini, Novus Stream
 kaydını ve sürüm karşılaştırmayı, derlenmiş bundle'ı, `app://` üzerinden React kabuğunun
-ayağa kalktığını, 9 rotanın gerçekten render olduğunu ve sekme yaşam döngüsünü kontrol eder.
+ayağa kalktığını, 10 rotanın gerçekten render olduğunu ve sekme yaşam döngüsünü kontrol eder.
 Kabuk kontrolleri: paletin **gerçekten ortada** açıldığı + filtre/vurgu çalıştığı,
 beş sekme yapısının da çizildiği ve kalıcı olduğu, üç sekme varken her yapının
 sekmeleri gerçekten boyadığı, **sürükle-bırak sıralamanın ve orta tıkla kapatmanın**
@@ -981,7 +1238,7 @@ motor arayüzü (diyalogdan ekleme, önizleme, ad düzenleme, varsayılan aç/ka
 GPU / zamanlanmış temizlik / oyun profili kartları ("Şimdi çalıştır" ile kum havuzu
 hedefinin silinmesi, profil ekle-düzenle-sil, taşma kontrolleri).
 0.7.0 kontrolleri: **tam ekran gidiş-dönüşü** — düğmeye gerçekten tıklanır, kabukta
-`data-fullscreen="1"` görülür, kenar çubuğunun DOM'dan kalktığı (9 rota korunarak), sekme
+`data-fullscreen="1"` görülür, kenar çubuğunun DOM'dan kalktığı (10 rota korunarak), sekme
 şeridinin ve geçici aç düğmesinin kaldığı, rayın dışına tıklayıp kapandığı ve pencerenin
 eski boyutuna döndüğü doğrulanır; ayrıca ray açıkken **görünümün gerçekten ayrıldığı**
 (`tabs.list().attached === false`) ve katman kapanınca geri bağlandığı ana süreçten
@@ -1089,13 +1346,24 @@ indirme, iki adımlı onaylı kurulum) ve **klavyeyle sekme ayırmayı** (`Ctrl 
 **kapanışa kurulumu** (doğrulanan paket sıraya alınır ve Novus kapanırken kendiliğinden
 başlar), **sekme oturumunu** (şerit sırasıyla, etkin sekmesi ve pencere konumuyla bir sonraki
 açılışa taşınır; Ayarlar'dan kapatılır ya da temizlenir) ve **derin çeviriyi** (tepsi
-bildirimleri, rapor başlıkları ve tüm arayüz metni sözlükte) getirdi.
-Sırada (Başlatıcı sayfasındaki yol haritası kartıyla aynı liste):
+bildirimleri, rapor başlıkları ve tüm arayüz metni sözlükte) getirdi. 1.1.0 **iki hatayı**
+(yeni sekme kendi adresiyle açılır, tam ekrandan çıkış eski pencere ölçüsünü geri verir),
+**Tasarım Stüdyosu'nu** (80 kalıcı arayüz ölçüsü), **yerleşik reklam engelleyiciyi** (AdBlock Plus
+sözdizimi + sayaç), **%100 üstü ses yükselticiyi** (sekme başına + ana düzey), **Onar sayfasını**
+(Performans salt bilgi paneline indi; çöp/görev/oyun/başlangıç blokları + 28 onarım), **altı
+katmanlı Güvenlik Taraması'nı**, **yeniden çizilen disk haritasını** (üç görünüm, on analiz,
+anlık görüntü farkı, dışa aktarma) ve **30 resmî arama motoru karosunu** getirdi; yol haritasının
+dört maddesi (katalog metinleri, açılışta tepsi, yedek karşılaştırma, dar pencere) kapandı.
+
+Sırada (Başlatıcı'daki yol haritası kartı 1.1.0 ile yalnız imza maddesini gösteriyor; kalanlar depo
+tarafı plan):
 
 1. **Kod imzalama sertifikası**: zaman damgası ayarı hazır; `CSC_LINK` bağlanınca çıkan
    paketler imzalı olur.
-2. **Katalog verisini de sözlüğe taşımak**: kabuk, rapor başlıkları ve tepsinin ardından çöp
-   hedefleri, süreç adları ve ikon seti etiketleri.
-3. **Sistemde başlat**: Windows açılırken Novus'un simge durumunda beklemesi.
-4. **Yedek karşılaştırma**: iki yedeği yan yana koyup değişen anahtarları göstermek.
-5. **Dar pencere düzeni**: küçük pencerede tek sütuna inen sayfa yerleşimi.
+2. **Paketi yeniden almak**: `build.files` tüm `src/**/*`'i aldığı için 1.1.0 modülleri
+   (`design/adblock/audio/repair/security`) asar'a girer; `npm run dist` koşulduktan sonra
+   `release/win-unpacked/Novus.exe --selftest` ile 99 doğrulamanın paketlenmiş hali de
+   yeniden denetlenmelidir.
+3. **Reklam listelerini otomatik tazeleme**: hazır kural seti uygulamayla gelir; kullanıcının
+   kendi indirdiği EasyList yedeğinin periyodik yenilenmesi bilinçli olarak elle bırakıldı
+   (uygulama ağa çıkıp kural indirmiyor).

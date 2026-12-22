@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { app } = require('electron');
 const { DEFAULT_ENGINES } = require('./engines');
+const design = require('./design');
 
 const FILE_NAME = 'novus-data.json';
 /* The product used to be PCperform. Saved links must survive the rename, so the
@@ -61,6 +62,9 @@ function defaults() {
       launchFavorites: [],
       // Close button parks the window in the notification area (src/main/tray.js, 0.8.0).
       closeToTray: true,
+      /* Roadmap `rd.autostart`: when Novus is started by Windows at sign-in it should not steal
+         the desktop. Paired with the `--minimized` login argument in src/main/ipc.js + index.js. */
+      launchInTray: false,
       // The scheduled weekly run also exports a Markdown system report (src/main/schedule.js).
       weeklyReport: true,
       // Interface language (src/shared/locales, 0.9.0). `langAsked` gates the first-run question.
@@ -79,9 +83,36 @@ function defaults() {
       updateArmed: false,
       // 1.0.0: open tabs + window geometry survive a restart (src/main/tabs.js).
       restoreSession: true,
+      /* 1.1.0: Design Studio overrides (src/main/design.js). Empty means "every token at its
+         shipped default" — the token table is the single source of truth for what a default is. */
+      design: {},
+      /* Disk haritası görünümü (madde 10). Six switches, all remembered, none of them change what is
+         measured — only how the same scan is drawn and how long a pass may take. */
+      diskMapMode: 'treemap',
+      diskColorBy: 'index',
+      diskSortBy: 'size',
+      diskMinPercent: 0,
+      diskShowFiles: true,
+      diskBudgetMs: 9000,
     },
     engines: DEFAULT_ENGINES.map((engine) => ({ ...engine })),
     links: starterLinks(),
+    /* Yerleşik reklam engelleyici (src/main/adblock.js, 1.1.0). `enabled` is the master switch and
+       `total` the lifetime counter; the per-session tally stays in memory so a blocked pixel never
+       costs a disk write. `custom` holds single rules the user typed, `lists` imported files. */
+    adBlock: { enabled: true, total: 0, since: 0, custom: [], lists: [] },
+    /* Yerleşik ses yükseltici (src/main/audio.js, 1.1.0). The switch and the general level are the whole
+       preference; `remember` is the per-host level, which is the part that still means something after a
+       restart — a tab id does not. The live level of an open tab is never written here. */
+    audio: { enabled: true, master: 100, remember: {}, at: 0 },
+    // Onar sayfası (src/main/repair.js, 1.1.0): her onarımın sonucu, en yeni üstte, en fazla 40.
+    repairLog: [],
+    // Güvenlik taraması (src/main/security.js, 1.1.0): katmanlı tarama raporları.
+    securityLog: [],
+    /* Yerleşik güvenlik taraması (src/main/security.js, 1.1.0). İmza seti uygulamayla gelir, buradaki
+       iki liste kişinin kendi eklediğidir: `hashes` yapıştırılan sha256 satırları, `ignored` ise
+       "bunu bir daha gösterme" bulunmuş imza kimlikleri. */
+    securityRules: { hashes: [], ignored: [] },
     // Last handful of junk-clean runs (src/main/cleaner.js), newest first.
     cleanLog: [],
     // Deep-search archive (src/main/ipc.js search:run), newest first, max 30.
@@ -143,7 +174,15 @@ class Store {
       this.data = {
         ...base,
         ...parsed,
-        settings: { ...base.settings, ...(parsed.settings ?? {}) },
+        settings: {
+          ...base.settings,
+          ...(parsed.settings ?? {}),
+          /* The design studio holds dozens of independent tokens, and a profile saved before some of
+             them existed must not lose the rest of its look (1.1.0). Merged key by key here so the
+             renderer only ever sees a complete `design` object, then put through the validator: a
+             hand-edited file or an imported backup can never smuggle text into a style property. */
+          design: design.sanitize({ ...base.settings.design, ...(parsed.settings?.design ?? {}) }),
+        },
         // Engines are reconciled by id so new built-in engines appear after updates.
         engines: base.engines.map((engine) => {
           const saved = (parsed.engines ?? []).find((e) => e.id === engine.id);
@@ -153,7 +192,28 @@ class Store {
         /* Both are read field by field after a restore, so a half-written object from an older
            build must not arrive with missing keys. */
         session: { ...base.session, ...(parsed.session ?? {}) },
+        adBlock: { ...base.adBlock, ...(parsed.adBlock ?? {}), custom: (parsed.adBlock?.custom ?? []).filter((r) => typeof r === 'string') },
+        /* `audio` is read back through src/main/audio.js, which clamps the percentages and drops any
+           remembered host that is not a plain number — so only the shape is guaranteed here. */
+        audio: {
+          ...base.audio,
+          ...(parsed.audio && typeof parsed.audio === 'object' ? parsed.audio : {}),
+          remember: parsed.audio?.remember && typeof parsed.audio.remember === 'object' ? parsed.audio.remember : {},
+        },
+        /* Both lists are strings/objects the scan engine iterates over, so a hand-edited file must not
+           be able to feed it anything that is not a row. */
+        securityRules: {
+          ...base.securityRules,
+          ...(parsed.securityRules && typeof parsed.securityRules === 'object' ? parsed.securityRules : {}),
+          hashes: (parsed.securityRules?.hashes ?? []).filter((r) => r && typeof r.hash === 'string'),
+          ignored: (parsed.securityRules?.ignored ?? []).filter((r) => typeof r === 'string'),
+        },
         pendingInstall: { ...base.pendingInstall, ...(parsed.pendingInstall ?? {}) },
+        /* Snapshot rows are written by src/main/disk.js and read back name by name; keep only what
+           has the shape a diff needs so an edited file cannot feed the page garbage. */
+        diskSnapshots: (Array.isArray(parsed.diskSnapshots) ? parsed.diskSnapshots : [])
+          .filter((row) => row && typeof row.root === 'string')
+          .slice(0, 8),
       };
     } catch (err) {
       if (err.code !== 'ENOENT') {
@@ -193,7 +253,13 @@ class Store {
 
   setSettings(patch) {
     return this.update((data) => {
-      Object.assign(data.settings, patch);
+      let next = patch;
+      /* The studio sends one token at a time, so the stored set is merged first and the whole
+         result validated — a bad value is dropped, the rest of the look survives (1.1.0). */
+      if (next && typeof next === 'object' && next.design) {
+        next = { ...next, design: design.sanitize({ ...data.settings.design, ...next.design }) };
+      }
+      Object.assign(data.settings, next);
     }).settings;
   }
 

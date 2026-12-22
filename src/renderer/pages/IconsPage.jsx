@@ -9,7 +9,7 @@ import { Input } from '../components/ui/input';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { cn } from '../lib/cn';
-import { useT } from '../lib/i18n';
+import { useLang, useT } from '../lib/i18n';
 import { localeTag } from '../lib/format';
 
 const GROUP_ORDER = Object.keys(NOVUS_ICON_GROUPS);
@@ -18,9 +18,14 @@ const GROUP_ORDER = Object.keys(NOVUS_ICON_GROUPS);
  * The icon pack, shown in the app: 500 curated glyphs grouped by domain, plus
  * the real logo layer (brand tiles + drawn browser marks) that replaces the old
  * letter monograms.
+ *
+ * The catalog copy switches with the interface language (1.1.0): the Turkish name is written in
+ * novus-set.js, the English one comes from the glyph's own component name.
  */
 export default function IconsPage() {
   const t = useT();
+  const lang = useLang();
+  const labelOf = (entry) => (lang === 'en' ? entry.en || entry.label : entry.label);
   const [group, setGroup] = useState('all');
   const [query, setQuery] = useState('');
 
@@ -29,7 +34,7 @@ export default function IconsPage() {
     return NOVUS_ICON_LIST.filter((entry) => {
       if (group !== 'all' && entry.group !== group) return false;
       if (!needle) return true;
-      return `${entry.key} ${entry.label} ${entry.keywords}`.toLocaleLowerCase(localeTag()).includes(needle);
+      return `${entry.key} ${entry.label} ${entry.en} ${entry.keywords}`.toLocaleLowerCase(localeTag()).includes(needle);
     });
   }, [group, query]);
 
@@ -103,11 +108,12 @@ export default function IconsPage() {
                     transition={{ delay: Math.min(index * 0.006, 0.12) }}
                     type="button"
                     onClick={() => copy(entry.key)}
-                    title={`${entry.label} · ${entry.key}`}
+                    title={`${labelOf(entry)} · ${entry.key}`}
                     className="group flex flex-col items-center gap-1.5 rounded-lg border border-border/50 bg-card/50 px-2 py-2.5 transition-colors hover:border-primary/40 hover:bg-accent/50"
                   >
                     <Glyph size={20} className="text-foreground transition-transform group-hover:scale-110" />
                     <span className="w-full truncate text-center text-[11px] text-muted-foreground">{entry.key}</span>
+                    <span className="w-full truncate text-center text-[10px] leading-3 text-muted-foreground/70">{labelOf(entry)}</span>
                   </motion.button>
                 );
               })}

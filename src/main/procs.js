@@ -18,6 +18,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { app } = require('electron');
 const { queryTree } = require('./win/registry');
+const lang = require('./lang');
 
 const CRITICAL = new Set([
   'system', 'idle', 'registry', 'memory compression', 'secure system',
@@ -45,6 +46,17 @@ const PRIORITY_LABELS = {
   RealTime: 'Gerçek zamanlı',
 };
 
+/**
+ * A priority class shown in the process table is catalog data, not chrome (1.1.0, `rd.mainTexts`):
+ * the row is built in main, so it has to pick its own language. `.NET class name -> proc.level.*`,
+ * with the Turkish table above as the fallback for anything the dictionary has not got.
+ */
+function priorityLabel(className) {
+  const name = String(className || '').trim();
+  if (!name) return lang.t('proc.level.unknown') ?? 'bilinmiyor';
+  return lang.t(`proc.level.${name.toLowerCase()}`) ?? PRIORITY_LABELS[name] ?? name;
+}
+
 const TOGGLES = {
   gameMode: {
     label: 'Windows Oyun Modu',
@@ -62,6 +74,15 @@ const TOGGLES = {
     writes: [{ key: 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR', name: 'AppCaptureEnabled' }],
   },
 };
+
+/**
+ * The write list is what `setGameToggle` needs; the *name* of a toggle belongs to the interface,
+ * which already carries `gb.row.<key>`. The backup file keeps this label, so it reads in the
+ * language the change was made in rather than always Turkish.
+ */
+function toggleLabel(key) {
+  return lang.t(`gb.row.${key}`) ?? TOGGLES[key]?.label ?? key;
+}
 
 function runFile(cmd, args, timeout = 15000) {
   return new Promise((resolve) => {
@@ -110,7 +131,7 @@ async function listProcesses() {
         mb: Number(row.mb) || 0,
         cpu: Number(row.cpu) || 0,
         priority,
-        priorityLabel: PRIORITY_LABELS[priority] || priority || 'bilinmiyor',
+        priorityLabel: priorityLabel(priority),
         level: key,
         own: Number(row.pid) === process.pid,
       };
@@ -210,7 +231,7 @@ async function setGameToggle({ key, value, confirm } = {}) {
   const backup = path.join(dir, `${stamp}-${key}.json`);
   fs.writeFileSync(
     backup,
-    JSON.stringify({ at: Date.now(), key, label: toggle.label, value, previous }, null, 2),
+    JSON.stringify({ at: Date.now(), key, label: toggleLabel(key), value, previous }, null, 2),
     'utf8',
   );
 
@@ -228,6 +249,8 @@ module.exports = {
   setGameToggle,
   PRIORITY,
   PRIORITY_LABELS,
+  priorityLabel,
+  toggleLabel,
   TOGGLES,
   CRITICAL,
   // Exported for the selftest's sandbox-key roundtrip; never exposed over IPC.

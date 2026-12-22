@@ -13,14 +13,17 @@ app.setName(APP_NAME);
 app.setAppUserModelId('com.novus.control');
 
 const store = require('./store');
-const { registerIpc } = require('./ipc');
+const { registerIpc, TRAY_LAUNCH_ARG } = require('./ipc');
 const { TabManager, savedWindowBounds } = require('./tabs');
+const fsGeo = require('./window-fullscreen');
 const { detectBrowsers } = require('./browsers');
 const { runSelfTest } = require('./selftest');
 const { registerNovusScheme, handleNovusScheme, rendererBuilt, missingBuildHtml, NOVUS_URL } = require('./protocol');
 const profiles = require('./profiles');
 const tray = require('./tray');
 const lang = require('./lang');
+const adblock = require('./adblock');
+const audio = require('./audio');
 const update = require('./update');
 
 const SELFTEST = process.argv.includes('--selftest');
@@ -40,6 +43,12 @@ const SHOT_UI = UI_ARG ? UI_ARG.slice('--ui='.length) : '';
 // --set=key=value: override a setting in memory only, so a screenshot can show a
 // variant (tab layout, theme) without touching the user's saved preferences.
 const SET_ARGS = process.argv.filter((arg) => arg.startsWith('--set='));
+/*
+ * `rd.autostart` (1.1.0): Windows hands back the argument our own login item set, so this is the one
+ * place that knows whether the user double-clicked the icon or the sign-in folder did. A login boot
+ * stays in the notification area; a manual boot always shows the window.
+ */
+const LAUNCHED_AT_LOGIN = process.argv.includes(TRAY_LAUNCH_ARG);
 
 /** Cards that sit low on a long page and only need to be scrolled into frame (0.7.0+). */
 const CARD_SHOTS = {
@@ -54,6 +63,16 @@ const CARD_SHOTS = {
   // 1.0.0: the saved-strip card in Ayarlar and the update card with a parked installer.
   session: '[data-session-card]',
   updatequeued: '[data-update-card]',
+  /* 1.1.0: the three new Ayarlar sections. Each one sits far down a long page, so a shot that never
+     scrolled is a picture of the theme card — `revealCard` polls for the selector and is the only
+     thing that proves the card was actually on screen when the frame was grabbed. */
+  design: '[data-design-card]',
+  adblock: '[data-adblock-card]',
+  audio: '[data-audio-card]',
+  // 1.1.0 (madde 7): the Onar page is long, and the report panel lands under the whole catalogue.
+  repair: '[data-repair-card]',
+  // 1.1.0 (madde 8): the security block sits under every repair row — unscrolled it is off screen.
+  security: '[data-security-card]',
 };
 
 /** Placeholder installer written only for the `updatequeued` shot; deleted when the run ends. */
@@ -75,6 +94,48 @@ registerNovusScheme();
 
 let win = null;
 let tabs = null;
+/* Fullscreen state mirror: which value was last handed to the renderer, so a resize storm cannot
+   push the same state over and over (src/renderer/lib/fullscreen.js listens on the channel). */
+let fsSent = null;
+
+/**
+ * Push the fullscreen state to the shell and keep the geometry memory in step (1.1.0).
+ *
+ * State flows back to the shell, which hides the sidebar/topbar and re-measures the tab host; the
+ * native view follows the same rectangle. `fsGeo.note` is called first, because the memory has to
+ * see the transition on the very event that carries it — it holds the normal rectangle so leaving
+ * fullscreen gives the window its old size and position back instead of leaving it stretched over
+ * the display.
+ *
+ * Note: this Electron build flips `isFullScreen()` and the window geometry but never emits
+ * 'enter-fullscreen'/'leave-fullscreen', so the state is read from the window itself. `resize` is
+ * the reliable signal — it also covers a native Esc exit and the F11 menu accelerator, where no
+ * fullscreen event arrives at all.
+ */
+function pushFullscreen(force = false) {
+  if (!win || win.isDestroyed()) return { on: false, applied: false };
+  const geo = fsGeo.note(win, { force });
+  const on = win.isFullScreen();
+  if (on !== fsSent || force) {
+    fsSent = on;
+    win.webContents.send('novus:fullscreen', { on });
+  }
+  return geo;
+}
+
+/**
+ * The one fullscreen request path: the toolbar button (over IPC), the F11 menu accelerator and the
+ * tray all come through here, so the rectangle to return to is always taken before the window is
+ * flattened onto the display.
+ */
+function setWindowFullScreen(on = true) {
+  if (!win || win.isDestroyed()) return { error: 'pencere yok', on: false };
+  const res = fsGeo.setFullScreen(win, Boolean(on));
+  if (res.error) return res;
+  pushFullscreen(true);
+  return { on: Boolean(win.isFullScreen()), applied: Boolean(res.applied), remembered: res.remembered };
+}
+
 /* Uncaught renderer exceptions. A React error boundary-less crash unmounts the whole
    tree, which leaves the UI blank while every DOM probe still "works" — so the self
    test asserts on this list instead of trusting that elements are found. */
@@ -145,7 +206,7 @@ function buildMenu() {
         // Browser fullscreen is app-driven (the shell hides itself and moves the tab
         // view up); the native toggle stays available too, and both stay in sync
         // through the 'enter-fullscreen'/'leave-fullscreen' events below.
-        { label: lang.t('menu.fullscreen'), accelerator: 'F11', click: () => { if (win) win.setFullScreen(!win.isFullScreen()); } },
+        { label: lang.t('menu.fullscreen'), accelerator: 'F11', click: () => setWindowFullScreen(!win?.isFullScreen()) },
         { type: 'separator' },
         { role: 'resetZoom' },
         { role: 'zoomIn' },
@@ -155,12 +216,18 @@ function buildMenu() {
   ]));
 }
 
+/**
+ * Routes the harness is allowed to open. The list is deliberately explicit — a typo in `--page=` must
+ * not navigate somewhere random — but it is also the reason a new page can be photographed as the Hub:
+ * an id missing here silently falls back to `#/hub`. `paintedPage()` below is what turns that silence
+ * into a failed run.
+ */
+const SHOT_PAGES = ['hub', 'browser', 'search', 'stream', 'boost', 'repair', 'disk', 'launcher', 'icons', 'settings'];
+
 /** Hash routing: the shot harness picks a page by URL instead of a global fn. */
 function startUrl() {
   const base = DEV_SERVER ? `${DEV_SERVER}/` : NOVUS_URL;
-  const page = ['hub', 'browser', 'search', 'stream', 'boost', 'disk', 'launcher', 'icons', 'settings'].includes(SHOT_PAGE)
-    ? SHOT_PAGE
-    : '';
+  const page = SHOT_PAGES.includes(SHOT_PAGE) ? SHOT_PAGE : '';
   return page ? `${base}#/${page}` : base;
 }
 
@@ -260,6 +327,12 @@ async function revealCard(selector) {
   await new Promise((resolve) => setTimeout(resolve, 350));
 }
 
+/** The route id the shell actually painted (`[data-page]`), or '' while the shell is not up. */
+async function paintedPage() {
+  const script = `document.querySelector('[data-page]')?.getAttribute('data-page') || ''`;
+  return (await win?.webContents.executeJavaScript(script, true).catch(() => '')) || '';
+}
+
 async function captureShot() {
   try {
     await waitForShell();
@@ -279,6 +352,16 @@ async function captureShot() {
       }
     }
     await waitForSettle();
+    /* A frame of the wrong page is worse than no frame at all: it lands in `shots/` and reads as
+       proof. An id missing from SHOT_PAGES used to fall back to the Hub silently, so the painted route
+       is checked here and the run fails loudly (no file written → shots.cjs reports FAILED). */
+    if (SHOT_PAGES.includes(SHOT_PAGE)) {
+      const painted = await paintedPage();
+      if (painted !== SHOT_PAGE) {
+        console.log(`[shot] failed: ${SHOT_PAGE} istendi, ${painted || 'kabuk çizilmedi'} çizildi`);
+        return;
+      }
+    }
     if (SHOT_UI === 'palette') {
       // Reuse the real menu accelerator instead of a renderer-side test hook.
       win.webContents.send('menu:invoke', { channel: 'menu:palette' });
@@ -327,6 +410,23 @@ async function captureShot() {
         return Boolean(el);
       })()`);
       await new Promise((resolve) => setTimeout(resolve, 600));
+    }
+    if (SHOT_UI === 'eaters') {
+      /* 1.1.0 (madde 10): the eater card measures itself the moment it mounts, so the only thing the
+         harness has to do is not cut the run short. The rows land one by one while the walk spends its
+         budget; the frame is taken once the card reports it is idle again (or after a hard cap, which
+         still paints an honest `partial` row rather than a lie). */
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      for (let i = 0; i < 60; i += 1) {
+        const idle = await win.webContents.executeJavaScript(`(() => {
+          const rows = document.querySelectorAll('[data-disk-eater]');
+          const btn = document.querySelector('[data-disk-eaters-run]');
+          return rows.length > 3 && btn && !btn.disabled;
+        })()`, true).catch(() => false);
+        if (idle) break;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      await revealCard('[data-disk-eaters]');
     }
     if (SHOT_UI === 'gpu' || SHOT_UI === 'profiles' || SHOT_UI === 'engines') {
       // Lower cards on a long page: bring the card to the top of the scroll container.
@@ -419,6 +519,27 @@ async function captureShot() {
       await new Promise((resolve) => setTimeout(resolve, 600));
       await win.webContents.executeJavaScript(`(() => {
         const ack = document.querySelector('[data-junk-ack]');
+        if (!ack || ack.disabled) return false;
+        ack.click();
+        return true;
+      })()`);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    if (SHOT_UI === 'repairdialog') {
+      /* 1.1.0 (madde 7): the repair approval dialog in its armed state. The high-risk row is opened by
+         its own marker rather than a hard-coded id, so the catalogue can grow without touching this
+         harness — and the run button is never clicked, so nothing is executed for a screenshot. */
+      await revealCard('[data-repair-card]');
+      await win.webContents.executeJavaScript(`(() => {
+        const btn = document.querySelector('[data-repair-risk="high"] [data-repair-run]');
+        if (!btn || btn.disabled) return false;
+        btn.scrollIntoView({ block: 'center' });
+        btn.click();
+        return true;
+      })()`);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      await win.webContents.executeJavaScript(`(() => {
+        const ack = document.querySelector('[data-repair-dialog-ack]');
         if (!ack || ack.disabled) return false;
         ack.click();
         return true;
@@ -539,24 +660,18 @@ function createWindow() {
     if (!SHOT_FILE) tray.attachCloseToTray(win);
   }
 
-  // Fullscreen state flows back to the shell, which hides the sidebar/topbar and
-  // re-measures the tab host; the native view follows the same rectangle.
-  //
-  // Note: this Electron build flips `isFullScreen()` and the window geometry but never
-  // emits 'enter-fullscreen'/'leave-fullscreen', so the state is read from the window
-  // itself. `resize` is the reliable signal — it also covers a native Esc exit and the
-  // F11 menu accelerator, where no fullscreen event arrives at all.
-  let fsSent = null;
-  const pushFullscreen = (force = false) => {
-    if (!win || win.isDestroyed()) return;
-    const on = win.isFullScreen();
-    if (on === fsSent && !force) return;
-    fsSent = on;
-    win.webContents.send('novus:fullscreen', { on });
-  };
+  /*
+   * Fullscreen state and geometry (1.1.0) are owned by `pushFullscreen` above; the extra move and
+   * maximise hooks here are only there to keep the normal rectangle fresh while the window is free.
+   */
   win.on('enter-fullscreen', () => pushFullscreen(true));
   win.on('leave-fullscreen', () => pushFullscreen(true));
   win.on('resize', () => pushFullscreen());
+  /* A move while normal is the only chance to catch a dragged window before F11 flattens it. */
+  win.on('move', () => fsGeo.remember(win));
+  win.on('maximize', () => fsGeo.remember(win));
+  win.on('unmaximize', () => fsGeo.remember(win));
+  fsGeo.remember(win);
 
   // Surface renderer errors in the terminal; `console-message` changed signature
   // across Electron versions, so read whichever shape arrives.
@@ -590,7 +705,15 @@ function createWindow() {
       app.exit(failed.length ? 1 : 0);
       return;
     }
-    win.show();
+    /*
+     * `rd.autostart`: the window is built with `show: false`, so a sign-in boot that is meant to park
+     * in the notification area never paints a frame at all — no flash of desktop takeover. If the tray
+     * icon could not be created, parking is off: an app nobody can reach is worse than one that shows
+     * itself once.
+     */
+    const park = LAUNCHED_AT_LOGIN && Boolean(store.get().settings.launchInTray) && tray.trayReady();
+    if (park) console.log('[novus] oturum açma ile başladı; sistem tepsisinde bekliyor');
+    else win.show();
     if (SHOT_FILE) await captureShot();
     if (SHOT_FILE || SELFTEST) app.exit(0);
   });
@@ -651,9 +774,13 @@ app.whenReady().then(async () => {
     fs.writeFileSync(shotPendingFile, Buffer.from('MZ screenshot placeholder'));
     store.data.pendingInstall = { file: shotPendingFile, version: `${maj}.${min}.${pat + 1}`, at: Date.now() };
   }
-  registerIpc({ getTabs: () => tabs, getWindow: () => win, refreshAppMenu: () => buildMenu(), harness: SELFTEST || Boolean(SHOT_FILE) || SCHEDULED_CLEAN, langGate: SHOT_UI === 'langgate' });
+  registerIpc({ getTabs: () => tabs, getWindow: () => win, refreshAppMenu: () => buildMenu(), setWindowFullScreen, harness: SELFTEST || Boolean(SHOT_FILE) || SCHEDULED_CLEAN, langGate: SHOT_UI === 'langgate' });
   // Game-profile watcher: idle unless an enabled profile exists (src/main/profiles.js).
   if (!SELFTEST) profiles.startWatcher();
+  /* Reklam engelleyici (1.1.0): armed once on the shared session, because every embedded tab is created
+     without its own partition — one listener covers the strip, the tear-off window and future tabs.
+     The listener only reads compiled tables, so toggling the switch needs no re-registration. */
+  adblock.attach();
   createWindow();
   // Warm the browser cache so the first click does not wait on the registry.
   detectBrowsers().catch(() => {});
@@ -682,6 +809,8 @@ app.on('window-all-closed', () => {
    synchronous, so the child is alive by the time the process starts coming apart. */
 app.on('before-quit', () => {
   tray.markQuitting();
+  /* A slider drag writes on a debounce; quitting inside that window must not lose the level. */
+  audio.flush();
   if (win && !win.isDestroyed()) tabs?.saveSessionNow({ ...win.getBounds(), maximized: win.isMaximized() });
   else tabs?.saveSessionNow();
   tabs?.closeDetached();

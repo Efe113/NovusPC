@@ -24,18 +24,32 @@ function buildStub() {
       onChanged: () => () => {},
       onError: () => () => {},
     }),
-    boost: namespace(['junk', 'startup', 'stats', 'readout']),
+    boost: namespace(['junk', 'startup', 'stats', 'readout', 'panel']),
+    /* Onar sayfası (1.1.0). A rejected `list` is enough for the stub: the page falls back to the
+       catalogue shape it renders empty, so a missing bridge never takes the shell down. */
+    repair: namespace(['list', 'stats', 'run', 'runSafe', 'history', 'clearHistory']),
+    /* Güvenlik taraması (1.1.0). Köprü yoksa kart `status` reddedilince kendi boş biçimini kullanır;
+       tek gereken şey tarama düğmesinin hata mesajıyla durmasıdır. */
+    security: Object.assign(namespace(['layers', 'status', 'scan', 'history', 'clearHistory', 'ignore', 'unignore', 'clearIgnored', 'importHashes', 'clearHashes']), { onProgress: () => () => {} }),
     startup: namespace(['list', 'toggle']),
     procs: namespace(['list', 'priority', 'kill', 'setToggle']),
     apps: namespace(['scan', 'open', 'games']),
-    disk: namespace(['drives', 'scan', 'pick', 'health']),
+    /* Disk haritası (1.1.0). Without a bridge the page keeps the drive list from the data snapshot and
+       every analysis card shows its own "run it again" error, so nothing needs to succeed. */
+    disk: Object.assign(namespace(['drives', 'scan', 'pick', 'health', 'types', 'largest', 'duplicates', 'empty', 'recent', 'hogs', 'users', 'snapshots', 'diff', 'clearSnapshots', 'export']), { onProgress: () => () => {} }),
     gpu: namespace(['detect', 'online']),
     profiles: namespace(['list', 'save', 'remove', 'apply', 'status', 'detect']),
     net: namespace(['ping', 'trace']),
-    backup: namespace(['export', 'import']),
+    backup: namespace(['export', 'import', 'diff']),
     report: namespace(['export', 'auto']),
+    /* Reklam engelleyici (1.1.0). A rejected `status` is enough here: the card falls back to the
+       counters that already came with the data snapshot, so it still paints without a bridge. */
+    adblock: namespace(['status', 'top', 'setEnabled', 'reset', 'addRule', 'removeRule', 'importList', 'removeList', 'test']),
+    /* Ses yükseltici (1.1.0). `status` is enough to fail for the stub: both surfaces fall back to the
+       levels that came with the data snapshot, so the toolbar and the card still paint without a bridge. */
+    audio: namespace(['status', 'setEnabled', 'setMaster', 'setTab', 'resetTab', 'resetAll', 'forgetHost', 'read', 'recheck']),
     tray: namespace(['status', 'hide']),
-    win: Object.assign(namespace(['setFullscreen', 'isFullscreen']), { onFullscreen: () => () => {} }),
+    win: Object.assign(namespace(['setFullscreen', 'isFullscreen', 'fullscreenBox']), { onFullscreen: () => () => {} }),
     schedule: namespace(['status', 'install', 'remove', 'runNow']),
     cleaner: Object.assign(namespace(['clean', 'elevate', 'history']), { onProgress: () => () => {} }),
     stream: namespace(['status', 'rescan', 'launch', 'focus', 'restart', 'checkUpdate', 'reveal', 'openChannel']),

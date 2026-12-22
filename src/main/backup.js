@@ -194,4 +194,108 @@ function importBackup(targetFile) {
   }
 }
 
-module.exports = { FORMAT, IMPORT_KEEP, backupRoot, importRoot, collectRegBackups, exportBackup, validateBackup, importBackup };
+/**
+ * Compare two backups (1.1.0, roadmap `rd.backupDiff`).
+ *
+ * Both sides are optional and mean "the profile that is live right now", so the common question —
+ * "what would importing this file actually change?" — is one click and needs no second file.
+ * Only the sections a backup carries are looked at; nothing here writes to the store.
+ *
+ * @param {{a?: string|null, b?: string|null}} [payload] absolute paths, or empty for the live data
+ * @returns {{ok: true, sides: object, sections: object[], changed: number, error?: undefined}
+ *   | {error: string}}
+ */
+function diff({ a = null, b = null } = {}) {
+  const SECTIONS = [
+    ['settings', 'settings'],
+    ['links', 'links'],
+    ['engines', 'engines'],
+    ['profiles', 'profiles'],
+    ['profileLog', 'profileLog'],
+    ['scheduleLog', 'scheduleLog'],
+    ['cleanLog', 'cleanLog'],
+  ];
+
+  /** @returns {{doc: object, label: string, bytes: number}|{error: string}} */
+  const read = (file, fallbackLabel) => {
+    if (!file) {
+      const data = store.get();
+      return { doc: { data, exportedAt: 0, appVersion: null }, label: fallbackLabel, bytes: 0, live: true };
+    }
+    if (typeof file !== 'string' || !path.isAbsolute(file)) return { error: 'Geçerli bir dosya yolu seç.' };
+    let raw = '';
+    try {
+      raw = fs.readFileSync(file, 'utf8');
+    } catch (err) {
+      return { error: `Yedek okunamadı: ${err.message}` };
+    }
+    let parsed = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      return { error: `JSON değil: ${err.message}` };
+    }
+    const check = validateBackup(parsed);
+    if (check.error) return check;
+    return { doc: parsed, label: path.basename(file), bytes: Buffer.byteLength(raw), exportedAt: parsed.exportedAt ?? null };
+  };
+
+  const left = read(a, 'şu anki profil');
+  if (left.error) return { error: `Birinci taraf: ${left.error}` };
+  const right = read(b, 'şu anki profil');
+  if (right.error) return { error: `İkinci taraf: ${right.error}` };
+  if (!a && !b) return { error: 'Karşılaştırılacak en az bir yedek dosyası gerekli.' };
+
+  const idOf = (row, index) => String(row?.id ?? row?.title ?? row?.name ?? `#${index + 1}`);
+  const fingerprint = (row) => JSON.stringify(row?.updatedAt ?? row?.at ?? row?.url ?? row?.query ?? row ?? '');
+
+  const sections = SECTIONS.map(([key, label]) => {
+    const one = left.doc.data?.[key];
+    const two = right.doc.data?.[key];
+    if (one === undefined && two === undefined) return null;
+
+    if (key === 'settings') {
+      const first = one ?? {};
+      const second = two ?? {};
+      const keys = [...new Set([...Object.keys(first), ...Object.keys(second)])];
+      const added = keys.filter((k) => !(k in first));
+      const removed = keys.filter((k) => !(k in second));
+      const changed = keys.filter((k) => k in first && k in second && JSON.stringify(first[k]) !== JSON.stringify(second[k]));
+      return {
+        id: key, label, kind: 'object',
+        aCount: Object.keys(first).length, bCount: Object.keys(second).length,
+        added, removed, changed,
+        detail: changed.slice(0, 12),
+      };
+    }
+
+    const firstList = Array.isArray(one) ? one : [];
+    const secondList = Array.isArray(two) ? two : [];
+    const firstIds = new Map(firstList.map((row, index) => [idOf(row, index), fingerprint(row)]));
+    const secondIds = new Map(secondList.map((row, index) => [idOf(row, index), fingerprint(row)]));
+    const added = [...secondIds.keys()].filter((id) => !firstIds.has(id));
+    const removed = [...firstIds.keys()].filter((id) => !secondIds.has(id));
+    const changed = [...firstIds.keys()].filter((id) => secondIds.has(id) && firstIds.get(id) !== secondIds.get(id));
+    return {
+      id: key, label, kind: 'list',
+      aCount: firstList.length, bCount: secondList.length,
+      added, removed, changed,
+      detail: [...added.slice(0, 6), ...removed.slice(0, 6).map((id) => `-${id}`)],
+    };
+  }).filter(Boolean);
+
+  const changed = sections.reduce((sum, row) => sum + row.added.length + row.removed.length + row.changed.length, 0);
+  return {
+    ok: true,
+    sides: {
+      a: { label: left.label, live: Boolean(left.live), bytes: left.bytes, exportedAt: left.exportedAt ?? null },
+      b: { label: right.label, live: Boolean(right.live), bytes: right.bytes, exportedAt: right.exportedAt ?? null },
+    },
+    sections,
+    changed,
+    identical: changed === 0,
+    at: Date.now(),
+  };
+}
+
+module.exports = { FORMAT, IMPORT_KEEP, backupRoot, importRoot, collectRegBackups, exportBackup, validateBackup, importBackup, diff };

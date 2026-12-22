@@ -27,6 +27,15 @@ const os = require('node:os');
 const path = require('node:path');
 const { app, shell } = require('electron');
 const store = require('./store');
+const lang = require('./lang');
+
+/**
+ * Catalog copy (1.1.0, roadmap `rd.mainTexts`): the target table below carries Turkish, which is
+ * both the shipped default and the fallback. Every label/note a row shows is looked up in the
+ * interface dictionary first, so an English profile reads an English catalogue — and a missing key
+ * degrades to Turkish instead of to an empty cell.
+ */
+const txt = (key, fallback, vars) => lang.t(key, vars) ?? fallback;
 
 const LOCAL = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
 const WINDOWS = process.env.SystemRoot || 'C:\\Windows';
@@ -151,8 +160,17 @@ const TARGETS = [
 /** Test-only targets, registered by the self test. Never part of the shipped list. */
 const registered = [];
 
+/**
+ * The one read point of the catalog, already in the interface language. Everything that shows a
+ * target to a person — scan, progress events, result rows, the elevated run — goes through here,
+ * so switching `settings.lang` needs no restart and cannot leave half a translated list behind.
+ */
 function listTargets() {
-  return [...TARGETS, ...registered];
+  return [...TARGETS, ...registered].map((target) => ({
+    ...target,
+    label: txt(`junk.${target.id}.label`, target.label ?? target.id),
+    note: target.note ? txt(`junk.${target.id}.note`, target.note) : '',
+  }));
 }
 
 function registerTarget(target) {
@@ -219,13 +237,13 @@ async function isRunning(imageName) {
 
 /** Refuse anything that could take the user's profile or the app itself with it. */
 function rootIsSane(root) {
-  if (!root) return 'kök tanımsız';
+  if (!root) return txt('junk.root.unnamed', 'kök tanımsız');
   const full = path.resolve(root);
-  if (path.parse(full).root === full) return 'sürücü kökü temizlenemez';
+  if (path.parse(full).root === full) return txt('junk.root.drive', 'sürücü kökü temizlenemez');
   const home = path.resolve(os.homedir());
-  if (samePath(full, home)) return 'kullanıcı profili temizlenemez';
+  if (samePath(full, home)) return txt('junk.root.home', 'kullanıcı profili temizlenemez');
   for (const guard of [app.getPath('userData'), app.getPath('sessionData')]) {
-    if (guard && (samePath(full, guard) || inside(full, guard))) return 'Novus veri klasörü korunur';
+    if (guard && (samePath(full, guard) || inside(full, guard))) return txt('junk.root.novus', 'Novus veri klasörü korunur');
   }
   return null;
 }
@@ -445,7 +463,7 @@ async function cleanTarget(target, mode) {
     const res = await run('powershell.exe', ['-NoProfile', '-Command', 'Clear-RecycleBin -Force -ErrorAction SilentlyContinue'], 60000);
     if (res.failed) {
       row.skipped = 1;
-      row.note = 'Geri Dönüş Kutusu boşaltılamadı (Windows engelledi).';
+      row.note = txt('junk.recycle.refused', 'Geri Dönüş Kutusu boşaltılamadı (Windows engelledi).');
       return row;
     }
     row.deleted = 1;
@@ -537,11 +555,11 @@ async function clean({ ids, mode = 'permanent', confirm = false, onProgress } = 
     index += 1;
     onProgress?.({ id: target.id, label: target.label, step: index, total: chosen.length });
     if (target.needsAdmin && !elevated) {
-      rows.push({ id: target.id, label: target.label, bytes: 0, deleted: 0, skipped: 0, denied: 1, note: 'yönetici gerekir' });
+      rows.push({ id: target.id, label: target.label, bytes: 0, deleted: 0, skipped: 0, denied: 1, note: txt('junk.row.admin', 'yönetici gerekir') });
       continue;
     }
     if (target.requiresRunning && await isRunning(target.requiresRunning)) {
-      rows.push({ id: target.id, label: target.label, bytes: 0, deleted: 0, skipped: 1, denied: 0, note: 'uygulama açık — dokunulmadı' });
+      rows.push({ id: target.id, label: target.label, bytes: 0, deleted: 0, skipped: 1, denied: 0, note: txt('junk.row.running', 'uygulama açık — dokunulmadı') });
       continue;
     }
     rows.push(await cleanTarget(target, mode));
@@ -618,7 +636,7 @@ async function cleanElevated({ ids, confirm = false, onProgress } = {}) {
   if (selftest) args.push('-SelfTest');
 
   const started = Date.now();
-  onProgress?.({ step: 0, total, label: selftest ? 'yönetici adımı (kum havuzu)' : 'yönetici izni isteniyor (UAC)' });
+  onProgress?.({ step: 0, total, label: selftest ? txt('junk.elev.pool', 'yönetici adımı (kum havuzu)') : txt('junk.elev.asking', 'yönetici izni isteniyor (UAC)') });
 
   // The elevated helper appends the id it starts on; relay each new line once. A final
   // flush after the helper exits makes sure the last target is never lost to timing.
@@ -666,7 +684,10 @@ async function cleanElevated({ ids, confirm = false, onProgress } = {}) {
   }
 
   const labels = new Map(all.map((t) => [t.id, t.label]));
-  const notes = { missing: 'klasör yok', refused: 'kök reddedildi' };
+  const notes = {
+    missing: txt('junk.elev.missing', 'klasör yok'),
+    refused: txt('junk.elev.refused', 'kök reddedildi'),
+  };
   const raw = Array.isArray(payload.targets) ? payload.targets : payload.targets ? [payload.targets] : [];
   const rows = raw.map((row) => ({
     id: row.id,

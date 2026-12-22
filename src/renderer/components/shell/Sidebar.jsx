@@ -2,6 +2,7 @@ import { motion } from 'framer-motion';
 import { NAV_GROUPS, PAGES } from '../../lib/nav';
 import { navGroupText, navText, useT } from '../../lib/i18n';
 import { useNovus } from '../../lib/store';
+import { sidebarWidth } from '../../lib/design';
 import { useRoute } from '../../lib/router';
 import { fmtBytes, fmtDuration, pct } from '../../lib/format';
 import { cn } from '../../lib/cn';
@@ -47,7 +48,7 @@ export default function Sidebar({ onOpenPalette, onNavigate, forceExpanded }) {
   return (
     <motion.aside
       initial={false}
-      animate={{ width: collapsed ? 68 : 252 }}
+      animate={{ width: sidebarWidth(settings.design, collapsed) }}
       transition={{ type: 'spring', stiffness: 420, damping: 38 }}
       data-sidebar={collapsed ? 'collapsed' : 'expanded'}
       className="relative z-20 flex h-full shrink-0 flex-col overflow-hidden border-r border-border/70 bg-card/45"
@@ -95,7 +96,7 @@ export default function Sidebar({ onOpenPalette, onNavigate, forceExpanded }) {
             {collapsed ? (
               <div className="mx-2 my-2 h-px bg-border/60" />
             ) : (
-              <div className="px-2 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
+              <div data-nav-label className="px-2 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
                 {navGroupText(t, group)}
               </div>
             )}

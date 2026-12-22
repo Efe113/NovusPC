@@ -15,7 +15,8 @@ const electronBin = require('electron'); // from plain node this resolves to the
 const ROOT = path.join(__dirname, '..');
 // 'palette' is not a route: it shoots the hub with the command palette open.
 // 'omni' and 'list' are variants of the hub shot (suggestion panel / row view).
-const ALL = ['hub', 'browser', 'search', 'stream', 'boost', 'disk', 'launcher', 'icons', 'settings', 'palette'];
+// 1.1.0 (madde 7): 'repair' is the new page that took everything Performans used to do.
+const ALL = ['hub', 'browser', 'search', 'stream', 'boost', 'repair', 'disk', 'launcher', 'icons', 'settings', 'palette'];
 const OVERLAYS = {
   palette: { route: 'hub', ui: ['--ui=palette'], set: [] },
   omni: { route: 'hub', ui: ['--ui=omni'], set: [] },
@@ -23,13 +24,15 @@ const OVERLAYS = {
   // The dropdown shot is the proof that a popup is not swallowed by the native tab view.
   dropdown: { route: 'browser', ui: ['--ui=layoutmenu'], set: [] },
   // Junk cleaner confirmation dialog, armed. The harness never clicks the run button, so
-  // no target is deleted while shooting this state.
-  junk: { route: 'boost', ui: ['--ui=junkdialog'], set: [] },
+  // no target is deleted while shooting this state. (1.1.0: the card lives on the Onar page now.)
+  junk: { route: 'repair', ui: ['--ui=junkdialog'], set: [] },
   // Admin step (UAC) dialog, armed; again the run button is never clicked.
-  uac: { route: 'boost', ui: ['--ui=uacdialog'], set: [] },
+  uac: { route: 'repair', ui: ['--ui=uacdialog'], set: [] },
+  // 1.1.0 (madde 7): the repair approval dialog with the "anladım" box ticked.
+  repairdialog: { route: 'repair', ui: ['--ui=repairdialog'], set: [] },
   // 0.6.0: lower cards on the boost page + the disk map with a real scan.
   gpu: { route: 'boost', ui: ['--ui=gpu'], set: [] },
-  profiles: { route: 'boost', ui: ['--ui=profiles'], set: [] },
+  profiles: { route: 'repair', ui: ['--ui=profiles'], set: [] },
   diskmap: { route: 'disk', ui: ['--ui=disk'], set: [] },
   engines: { route: 'settings', ui: ['--ui=engines'], set: [] },
   // 0.7.0: browser fullscreen (tab strip kept, sidebar hidden, peek button) + tab context menu.
@@ -39,14 +42,14 @@ const OVERLAYS = {
   tabmenu: { route: 'browser', ui: ['--ui=tabmenu'], set: [] },
   // 0.7.0: lower cards on the boost / disk / settings / launcher pages.
   netdiag: { route: 'boost', ui: ['--ui=netdiag'], set: [] },
-  detect: { route: 'boost', ui: ['--ui=detect'], set: [] },
+  detect: { route: 'repair', ui: ['--ui=detect'], set: [] },
   health: { route: 'disk', ui: ['--ui=health'], set: [] },
   backup: { route: 'settings', ui: ['--ui=backup'], set: [] },
   games: { route: 'launcher', ui: ['--ui=games'], set: [] },
   // 0.8.0: the tray card, the weekly-report switch inside the scheduled clean card, and a
   // tab that lives in its own window (badge in the strip; the window itself stays hidden).
   tray: { route: 'settings', ui: ['--ui=tray'], set: [] },
-  weekly: { route: 'boost', ui: ['--ui=weekly'], set: [] },
+  weekly: { route: 'repair', ui: ['--ui=weekly'], set: [] },
   detached: { route: 'browser', ui: ['--ui=detached'], set: [] },
   // 0.9.0: the update card with a source already filled in (in memory only, never saved),
   // the language card in the settings list, and the first-launch question.
@@ -61,6 +64,19 @@ const OVERLAYS = {
   // package parked for the quit path. Both states are seeded in memory by the harness (src/main/index.js).
   session: { route: 'settings', ui: ['--ui=session'], set: [] },
   updatequeued: { route: 'launcher', ui: ['--ui=updatequeued'], set: ['--set=updateUrl=https://github.com/Efe113/NovusPC/releases/download/latest/latest.yml'] },
+  // 1.1.0: Tasarım Stüdyosu, reklam engelleyici and the volume booster. All three are low on the
+  // settings page, so each needs its own frame instead of hiding behind the theme card.
+  design: { route: 'settings', ui: ['--ui=design'], set: [] },
+  adblock: { route: 'settings', ui: ['--ui=adblock'], set: [] },
+  audio: { route: 'settings', ui: ['--ui=audio'], set: [] },
+  /* 1.1.0 (madde 10): the redesigned disk page needs more than one frame. `--ui=disk` is the same real
+     scan in every one of them; only the remembered view changes, and `--set=` overrides that
+     preference in memory so the user's saved choice is never touched. */
+  diskring: { route: 'disk', ui: ['--ui=disk'], set: ['--set=diskMapMode=rings'] },
+  diskbars: { route: 'disk', ui: ['--ui=disk'], set: ['--set=diskMapMode=bars'] },
+  eaters: { route: 'disk', ui: ['--ui=eaters'], set: [] },
+  // 1.1.0 (madde 8): the security card at the foot of Onar, photographed idle — no layer is started.
+  security: { route: 'repair', ui: ['--ui=security'], set: [] },
 };
 // 'tabs' is not a route either: it shoots the browser page once per tab structure,
 // so the five layouts can be reviewed side by side.

@@ -47,7 +47,9 @@ const bridge = {
   },
 
   tabs: {
-    create: (url) => ipcRenderer.invoke('tabs:create', { url }),
+    /* 1.1.0: `options` ({ title, activate }) reaches the tab manager now, so a tab opened for a
+       specific address really opens that address — and can be opened in the background. */
+    create: (url, options) => ipcRenderer.invoke('tabs:create', { url, options }),
     activate: (id) => ipcRenderer.invoke('tabs:activate', { id }),
     duplicate: (id) => ipcRenderer.invoke('tabs:duplicate', { id }),
     reorder: (ids) => ipcRenderer.invoke('tabs:reorder', { ids }),
@@ -80,6 +82,36 @@ const bridge = {
     startup: () => ipcRenderer.invoke('boost:startup'),
     stats: () => ipcRenderer.invoke('boost:stats'),
     readout: () => ipcRenderer.invoke('boost:readout'),
+    /* 1.1.0 (item 7): salt bilgi panelinin tek çağrısı. */
+    panel: () => ipcRenderer.invoke('boost:panel'),
+  },
+
+  /** Onar sayfası (1.1.0): katalog, tek onarım, güvenli toplu çalıştırma ve sonuç günlüğü. */
+  repair: {
+    list: () => ipcRenderer.invoke('repair:list'),
+    stats: () => ipcRenderer.invoke('repair:stats'),
+    run: (id, options = {}) => ipcRenderer.invoke('repair:run', { id, ...options }),
+    runSafe: (confirm) => ipcRenderer.invoke('repair:runSafe', { confirm }),
+    history: () => ipcRenderer.invoke('repair:history'),
+    clearHistory: () => ipcRenderer.invoke('repair:clearHistory'),
+  },
+
+  /**
+   * Güvenlik taraması (1.1.0): katman listesi, tarama, günlük ve kişiye ait imza listeleri.
+   * Yalnızca katman id'leri gönderilir; bulunan dosya yolları geriye sadece gösterim için gelir.
+   */
+  security: {
+    layers: () => ipcRenderer.invoke('security:layers'),
+    status: () => ipcRenderer.invoke('security:status'),
+    scan: (options = {}) => ipcRenderer.invoke('security:scan', options),
+    history: () => ipcRenderer.invoke('security:history'),
+    clearHistory: () => ipcRenderer.invoke('security:clearHistory'),
+    ignore: (signature) => ipcRenderer.invoke('security:ignore', { signature }),
+    unignore: (signature) => ipcRenderer.invoke('security:unignore', { signature }),
+    clearIgnored: () => ipcRenderer.invoke('security:clearIgnored'),
+    importHashes: (text) => ipcRenderer.invoke('security:importHashes', { text }),
+    clearHashes: () => ipcRenderer.invoke('security:clearHashes'),
+    onProgress: on('security:progress'),
   },
 
   /** Başlangıç yöneticisi: listele, devre dışı bırak / geri aç (yedekli). */
@@ -103,12 +135,25 @@ const bridge = {
     games: () => ipcRenderer.invoke('apps:games'),
   },
 
-  /** Disk alanı haritası (0.6.0): sürücüler, klasör taraması, klasör seçici. */
+  /** Disk alanı haritası (0.6.0) — 1.1.0'da yeniden tasarlandı: akışlı tarama, on yeni analiz,
+   *  anlık görüntü farkı ve dışa aktarma. Yalnızca adlandırılmış çağrılar; yol yazma yok. */
   disk: {
     drives: () => ipcRenderer.invoke('disk:drives'),
     scan: (path, options = {}) => ipcRenderer.invoke('disk:scan', { path, ...options }),
     pick: () => ipcRenderer.invoke('disk:pick'),
     health: () => ipcRenderer.invoke('disk:health'),
+    types: (options = {}) => ipcRenderer.invoke('disk:types', options),
+    largest: (options = {}) => ipcRenderer.invoke('disk:largest', options),
+    duplicates: (options = {}) => ipcRenderer.invoke('disk:duplicates', options),
+    empty: (options = {}) => ipcRenderer.invoke('disk:empty', options),
+    recent: (options = {}) => ipcRenderer.invoke('disk:recent', options),
+    hogs: (options = {}) => ipcRenderer.invoke('disk:hogs', options),
+    users: (options = {}) => ipcRenderer.invoke('disk:users', options),
+    snapshots: () => ipcRenderer.invoke('disk:snapshots'),
+    diff: (scan) => ipcRenderer.invoke('disk:diff', { scan }),
+    clearSnapshots: () => ipcRenderer.invoke('disk:clearSnapshots'),
+    export: (scan, format) => ipcRenderer.invoke('disk:export', { scan, format }),
+    onProgress: on('disk:progress'),
   },
 
   /** Grafik sürücüsü algılama (0.6.0) + çevrimiçi denetim (0.7.0). */
@@ -137,6 +182,8 @@ const bridge = {
   backup: {
     export: (file) => ipcRenderer.invoke('backup:export', { file }),
     import: (file) => ipcRenderer.invoke('backup:import', { file }),
+    /* 1.1.0 `rd.backupDiff`: iki yedeği veya yedek ↔ canlı profil farkını okur. */
+    diff: (payload = {}) => ipcRenderer.invoke('backup:diff', payload),
   },
 
   report: {
@@ -145,16 +192,44 @@ const bridge = {
     auto: () => ipcRenderer.invoke('report:auto'),
   },
 
+  /* Yerleşik reklam engelleyici (1.1.0): sayaç, anahtar, elle kural ve liste içe aktarma. */
+  adblock: {
+    status: () => ipcRenderer.invoke('adblock:status'),
+    top: () => ipcRenderer.invoke('adblock:top'),
+    setEnabled: (on) => ipcRenderer.invoke('adblock:setEnabled', { on }),
+    reset: () => ipcRenderer.invoke('adblock:reset'),
+    addRule: (rule) => ipcRenderer.invoke('adblock:addRule', { rule }),
+    removeRule: (rule) => ipcRenderer.invoke('adblock:removeRule', { rule }),
+    importList: (file) => ipcRenderer.invoke('adblock:importList', { file }),
+    removeList: (file) => ipcRenderer.invoke('adblock:removeList', { file }),
+    test: (url, pageUrl) => ipcRenderer.invoke('adblock:test', { url, pageUrl }),
+  },
+
+  /* Yerleşik ses yükseltici (1.1.0): genel anahtar, genel seviye ve sekme başına seviye. */
+  audio: {
+    status: () => ipcRenderer.invoke('audio:status'),
+    setEnabled: (on) => ipcRenderer.invoke('audio:setEnabled', { on }),
+    setMaster: (value) => ipcRenderer.invoke('audio:setMaster', { value }),
+    setTab: (id, value) => ipcRenderer.invoke('audio:setTab', { id, value }),
+    resetTab: (id) => ipcRenderer.invoke('audio:resetTab', { id }),
+    resetAll: () => ipcRenderer.invoke('audio:resetAll'),
+    forgetHost: (host) => ipcRenderer.invoke('audio:forgetHost', { host }),
+    read: (id) => ipcRenderer.invoke('audio:read', { id }),
+    recheck: () => ipcRenderer.invoke('audio:recheck'),
+  },
+
   /** Sistem tepsisi (0.8.0): tepside bekleme ayarı ve pencereyi tepsiye küçültme. */
   tray: {
     status: () => ipcRenderer.invoke('tray:status'),
     hide: () => ipcRenderer.invoke('tray:hide'),
   },
 
-  /** Pencere durumu: tarayıcı tam ekranı (0.7.0). */
+  /** Pencere durumu: tarayıcı tam ekranı (0.7.0). 1.1.0: `fullscreenBox` is the rectangle an
+      exit returns to, so the UI can state it instead of guessing. */
   win: {
     setFullscreen: (on) => ipcRenderer.invoke('window:fullscreen', { on }),
     isFullscreen: () => ipcRenderer.invoke('window:isFullscreen'),
+    fullscreenBox: () => ipcRenderer.invoke('window:fullscreenBox'),
     onFullscreen: on('novus:fullscreen'),
   },
 

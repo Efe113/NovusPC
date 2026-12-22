@@ -291,7 +291,7 @@ export function TabStrip({ layout, tabs, activeId, onSelect, onClose, onNew, onM
               </button>
             </Tooltip>
           ))}
-          <Button size="icon-sm" variant="ghost" onClick={onNew} aria-label={tNow('tab.new')}>
+          <Button size="icon-sm" variant="ghost" onClick={onNew} aria-label={tNow('tab.new')} data-tab-new>
             <Icon name="plus" size={14} />
           </Button>
         </div>
@@ -354,6 +354,7 @@ export function TabStrip({ layout, tabs, activeId, onSelect, onClose, onNew, onM
           variant="ghost"
           onClick={onNew}
           aria-label={tNow('tab.new')}
+          data-tab-new
           className={cn('mb-0.5 shrink-0', chrome && 'mb-1')}
         >
           <Icon name="plus" size={14} />
@@ -372,7 +373,7 @@ export function TabRail({ tabs, activeId, onSelect, onClose, onNew, onMove, onCo
         <Icon name="list" size={14} className="text-muted-foreground" />
         <span className="text-[12px] font-medium">{tNow('tab.railTitle')}</span>
         <Badge count={tabs.length} />
-        <Button size="icon-sm" variant="ghost" onClick={onNew} aria-label={tNow('tab.new')} className="ml-auto">
+        <Button size="icon-sm" variant="ghost" onClick={onNew} aria-label={tNow('tab.new')} className="ml-auto" data-tab-new>
           <Icon name="plus" size={14} />
         </Button>
       </div>
@@ -529,7 +530,7 @@ export function TabSwitcher({ tabs, activeId, onSelect, onClose, onNew, onCycle,
             {!shown.length ? <p className="px-2 py-5 text-center text-[12px] text-muted-foreground">{tNow('tab.noMatch')}</p> : null}
           </div>
           <div className="flex items-center gap-2 border-t border-border/70 bg-muted/20 px-3 py-2">
-            <Button size="sm" variant="ghost" onClick={() => { onNew(); setOpen(false); }}>
+            <Button size="sm" variant="ghost" onClick={() => { onNew(); setOpen(false); }} data-tab-new>
               <Icon name="plus" size={14} />
               {tNow('tab.new')}
             </Button>

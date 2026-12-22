@@ -35,7 +35,14 @@ const report = require('./report');
 const tray = require('./tray');
 const update = require('./update');
 const lang = require('./lang');
-const { savedWindowBounds } = require('./tabs');
+const design = require('./design');
+const adblock = require('./adblock');
+const audio = require('./audio');
+const boost = require('./boost');
+const repair = require('./repair');
+const security = require('./security');
+const { savedWindowBounds, resolveAddress } = require('./tabs');
+const fsGeo = require('./window-fullscreen');
 const { queryTree, parseRegText } = require('./win/registry');
 
 const results = [];
@@ -158,6 +165,60 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       assert.ok(DEFAULT_ENGINES.some((e) => e.id === id), `${id} motoru eklenmemiş`);
     }
     assert.ok(CATEGORIES.includes('bilim'), 'bilim kategorisi yok');
+  });
+
+  /* 1.1.0 (madde 9): an engine's icon is a file, not a hand drawn glyph table. Every built-in engine
+     owns a tile under assets/engines/, the renderer imports those files and nothing else. */
+  await check('engine logos: one brand file per built-in engine, wired through the bundle', () => {
+    const root = path.join(__dirname, '..', '..');
+    const dir = path.join(root, 'assets', 'engines');
+    const logoFile = path.join(root, 'src', 'renderer', 'components', 'icons', 'engine-logos.js');
+    const module = fs.readFileSync(logoFile, 'utf8');
+    const imports = [...module.matchAll(/from\s+'@assets\/engines\/([^']+)'/g)].map((match) => match[1]);
+    assert.equal(imports.length, DEFAULT_ENGINES.length, `logo içe aktarma sayısı ${imports.length}, motor ${DEFAULT_ENGINES.length}`);
+    assert.equal(new Set(imports).size, imports.length, 'logo içe aktarmaları tekil değil');
+    for (const engine of DEFAULT_ENGINES) {
+      assert.ok(imports.includes(`${engine.id}.svg`), `engine-logos.js ${engine.id}.svg dosyasını içe aktarmıyor`);
+    }
+    /* The table keys are what EngineLogo looks up, so a typo here silently drops back to a letter tile. */
+    const table = /export const ENGINE_LOGOS = \{([\s\S]*?)\n\};/.exec(module);
+    assert.ok(table, 'ENGINE_LOGOS tablosu okunamadı');
+    const keys = table[1]
+      .split('\n')
+      .map((line) => line.trim().replace(/:.*$/, '').replace(/,$/, '').replace(/'/g, ''))
+      .filter((line) => /^[a-z0-9][a-z0-9-]*$/.test(line));
+    assert.deepEqual(keys.slice().sort(), DEFAULT_ENGINES.map((engine) => engine.id).sort(), 'logo tablosu ile motor listesi aynı değil');
+
+    const tiles = new Map();
+    for (const engine of DEFAULT_ENGINES) {
+      const file = path.join(dir, `${engine.id}.svg`);
+      assert.ok(fs.existsSync(file), `assets/engines/${engine.id}.svg yok (npm run logos:engines)`);
+      const svg = fs.readFileSync(file, 'utf8');
+      tiles.set(engine.id, svg);
+      assert.ok(svg.startsWith('<svg') && svg.includes('viewBox="0 0 24 24"'), `${engine.id}: karo 24x24 svg değil`);
+      /* An <img> can only measure a file that declares its size; a viewBox-only SVG decodes to 0x0. */
+      assert.ok(/<svg[^>]+width="24"[^>]+height="24"/.test(svg), `${engine.id}: karo boyutunu bildirmiyor`);
+      assert.ok(svg.includes(`<title>${engine.name}</title>`), `${engine.id}: karo başlığı marka adını taşımıyor`);
+      assert.match(svg, /<rect[^>]+fill="#[0-9a-f]{6}"/i, `${engine.id}: marka renk plakası yok`);
+      assert.ok(/<path\s+d="[Mm][^"]{6,}"/.test(svg) || /<text[\s>]/.test(svg), `${engine.id}: içinde marka işareti yok`);
+      /* These files are painted straight into the page, so they have to stay plain data. */
+      assert.ok(!/<script|onload\s*=|xlink:href|href=\s*"https?:/i.test(svg), `${engine.id}: svg betik veya dış bağlantı taşıyor`);
+      assert.ok(!svg.includes('undefined') && !svg.includes('NaN'), `${engine.id}: üretilmemiş alan kalmış`);
+    }
+    const vectors = [...tiles.values()].filter((svg) => /<path\s+d="[Mm][^"]{6,}"/.test(svg)).length;
+    assert.ok(vectors >= 24, `resmî vektör sayısı 24'ün altında: ${vectors}`);
+    assert.equal(new Set([...tiles.values()]).size, tiles.size, 'iki motor aynı logoyu paylaşıyor');
+
+    /* The generator has to stay reproducible offline: it reads the installed icon pack and never the net. */
+    const script = fs.readFileSync(path.join(root, 'scripts', 'engine-logos.cjs'), 'utf8');
+    assert.match(script, /simple-icons/, 'üretici kurulu marka paketini okumuyor');
+    assert.ok(!/\bfetch\(|https?\.get\(|require\(['"]node:https?['"]\)|child_process/.test(script), 'üretici ağa çıkıyor');
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    assert.equal(pkg.scripts?.['logos:engines'], 'node scripts/engine-logos.cjs', 'npm run logos:engines bağlı değil');
+    const viteConfig = fs.readFileSync(path.join(root, 'vite.config.mjs'), 'utf8');
+    assert.ok(viteConfig.includes('@assets'), 'vite @assets aliası yok');
+    /* The tiles have to stay separate files, otherwise swapping one for a real favicon needs a rebuild. */
+    assert.ok(viteConfig.includes('assetsInlineLimit'), 'marka dosyaları pakete gömülüyor');
   });
 
   await check('deep-search parser, freshness urls and step plan', () => {
@@ -598,6 +659,252 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       assert.ok((await disk.scanFolder({ path: '' })).error, 'boş yol kabul edildi');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  /* 1.1.0 (madde 10): the ten new analyses, the eater pass, the snapshot history and the report
+     writer — all on a sandbox tree whose every byte is known in advance. */
+  await check('disk map: analyses, system eaters, snapshots and export', async () => {
+    const root = path.join(os.tmpdir(), `novus-disk2-${process.pid}`);
+    const dupRoot = path.join(os.tmpdir(), `novus-dupes-${process.pid}`);
+    const expDir = path.join(os.tmpdir(), `novus-exp-${process.pid}`);
+    for (const dir of [root, dupRoot, expDir]) fs.rmSync(dir, { recursive: true, force: true });
+    const write = (file, buf) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, buf);
+    };
+    /* Same head + tail, different middle: the pair the fingerprint must call "muhtemel". */
+    const headTail = (fill) => Buffer.concat([Buffer.alloc(65536), Buffer.alloc(200000 - 131072, fill), Buffer.alloc(65536)]);
+    const old = new Date(Date.now() - 400 * 864e5);
+    try {
+      write(path.join(root, 'video', 'movie.mp4'), Buffer.alloc(4096, 1));
+      write(path.join(root, 'video', 'copy.mp4'), Buffer.alloc(4096, 1));
+      write(path.join(root, 'video', 'odd.mp4'), Buffer.alloc(4096, 2));
+      write(path.join(root, 'docs', 'note.txt'), Buffer.alloc(300));
+      write(path.join(root, 'docs', 'old.docx'), Buffer.alloc(200));
+      write(path.join(root, 'misc', 'thing.zip'), Buffer.alloc(1000));
+      write(path.join(root, 'misc', 'script.js'), Buffer.alloc(120));
+      write(path.join(root, 'misc', 'blob.bin'), Buffer.alloc(5000));
+      write(path.join(root, 'root.md'), Buffer.alloc(10));
+      fs.utimesSync(path.join(root, 'docs', 'old.docx'), old, old);
+      fs.mkdirSync(path.join(root, 'misc', 'emptyone'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'empty', 'emptytwo'), { recursive: true });
+
+      write(path.join(dupRoot, 'x', 'big-a.bin'), headTail(65));
+      write(path.join(dupRoot, 'x', 'big-b.bin'), headTail(66));
+      write(path.join(dupRoot, 'y', 'small-1.dat'), Buffer.alloc(2048, 7));
+      write(path.join(dupRoot, 'y', 'small-2.dat'), Buffer.alloc(2048, 7));
+      write(path.join(dupRoot, 'z', 'only.dat'), Buffer.alloc(2048, 9));
+
+      /* 1 · type buckets: the table is the only place an extension is mapped. */
+      assert.equal(disk.categoryOf('A.MP4'), 'video', 'büyük harf uzantı tanınmadı');
+      assert.equal(disk.categoryOf('archive.tar.gz'), 'archive');
+      assert.equal(disk.categoryOf('pagefile.sys'), 'program');
+      assert.equal(disk.categoryOf('noextension'), 'other', 'uzantısız dosya sınıflandırılmadı');
+      assert.equal(disk.categoryOf(''), 'other');
+      assert.ok(disk.CATEGORY_KEYS.includes('video') && disk.CATEGORY_KEYS.includes('log'), 'kategori listesi eksik');
+
+      const types = await disk.typeBreakdown({ path: root, budgetMs: 5000 });
+      assert.ok(!types.error, types.error);
+      assert.ok(path.isAbsolute(types.path), 'tür dağılımı yolu dönmedi');
+      assert.equal(types.total, 18918, `tür toplamı yanlış: ${types.total}`);
+      assert.equal(types.files, 9, 'sayılan dosya sayısı yanlış');
+      assert.equal(types.truncated, false, 'küçük ağaç kesildi olarak işaretlendi');
+      const bucket = Object.fromEntries(types.rows.map((row) => [row.key, row]));
+      assert.equal(bucket.video.bytes, 12288, 'video payı yanlış');
+      assert.equal(bucket.video.files, 3);
+      assert.equal(bucket.document.bytes, 510, 'belge payı (.txt+.docx+.md) yanlış');
+      assert.equal(bucket.other.bytes, 5000, 'tanımsız uzantı "other" olmadı');
+      assert.equal(types.rows[0].key, 'video', 'tür satırları büyükten küçüğe sıralanmadı');
+      assert.ok(bucket.code.share > 0 && bucket.code.share < 1, `küçük pay %0 gösteriyor: ${bucket.code.share}`);
+      assert.equal(bucket.video.examples.length, 3, 'örnek listesi dolu gelmedi');
+      assert.ok(bucket.video.examples.every((row) => row.size === 4096 && row.path), 'örnek satırı hatalı');
+      assert.ok(Math.abs(types.rows.reduce((sum, row) => sum + row.share, 0) - 100) < 1.5, 'paylar %100 etmiyor');
+      assert.ok((await disk.typeBreakdown({ path: path.join(root, 'yok') })).error, 'olmayan klasörde tür sayıldı');
+
+      /* 2 · biggest single files, with the limit and the age field the card shows. */
+      const biggest = await disk.largestFiles({ path: root, budgetMs: 5000 });
+      assert.ok(!biggest.error, biggest.error);
+      assert.equal(biggest.rows[0].name, 'blob.bin', 'en büyük tek dosya yanlış');
+      assert.equal(biggest.rows[0].cat, 'other');
+      assert.ok(biggest.rows[0].days >= 0, 'dosya yaşı hesaplanmadı');
+      assert.equal(biggest.seen, 9, `görülen dosya sayısı yanlış: ${biggest.seen}`);
+      assert.ok(biggest.rows.every((row, index) => !index || row.size <= biggest.rows[index - 1].size), 'dosyalar sıralı değil');
+      assert.equal((await disk.largestFiles({ path: root, limit: 2, budgetMs: 5000 })).rows.length, 2, 'limit uygulanmadı');
+      assert.equal((await disk.largestFiles({ path: root, minBytes: 4096, budgetMs: 5000 })).rows.length, 4, 'eşik altında dosya kaldı');
+
+      /* 3 · duplicates: size → head/tail print → whole hash, and the honest label for each stage. */
+      const dupes = await disk.findDuplicates({ path: dupRoot, minBytes: 1, budgetMs: 8000 });
+      assert.ok(!dupes.error, dupes.error);
+      assert.equal(dupes.groups, 2, `kopya grubu sayısı yanlış: ${dupes.groups}`);
+      assert.equal(dupes.rows.length, 2);
+      const [probable, exact] = dupes.rows;
+      assert.equal(probable.size, 200000, 'en çok yer kaplayan grup üstte değil');
+      assert.equal(probable.state, 'probable', 'bütün hash farklıyken "birebir" dendi');
+      assert.equal(probable.count, 2);
+      assert.equal(exact.state, 'exact', 'içeriği aynı olan dosyalar "muhtemel" kaldı');
+      assert.equal(exact.cat, 'other');
+      assert.equal(exact.wasted, 2048, 'boşa giden alan yanlış');
+      assert.equal(dupes.wasted, 202048, 'toplam yedek alanı yanlış');
+      const dupPaths = dupes.rows.flatMap((group) => group.files.map((file) => file.name));
+      assert.ok(!dupPaths.includes('only.dat'), 'aynı boyut ama farklı içerik kopya sayıldı');
+      assert.ok(dupes.rows.every((group) => group.files.length === group.count && group.files.every((file) => path.isAbsolute(file.path))), 'grup dosya listesi tutarsız');
+      assert.equal((await disk.findDuplicates({ path: dupRoot, minBytes: 1, limit: 1, budgetMs: 8000 })).rows.length, 1, 'kopya limiti uygulanmadı');
+      assert.ok((await disk.findDuplicates({ path: 'relative' })).error, 'göreli yolda kopya arandı');
+
+      /* 4 · the folders a tree map can never draw. */
+      const empties = await disk.emptyFolders({ path: root, budgetMs: 5000 });
+      assert.ok(!empties.error, empties.error);
+      assert.deepEqual(empties.rows.map((row) => row.name).sort(), ['emptyone', 'emptytwo'], 'boş klasörler yanlış bulundu');
+      assert.equal(empties.count, 2);
+      assert.equal(empties.extra, 0, 'taşma sayacı boş ağaçta doldu');
+      assert.ok(empties.rows.every((row) => path.isAbsolute(row.path) && row.parent), 'boş klasör yolu ebeveynsiz');
+
+      /* 5 · recent writes, with the 400-day-old file excluded. */
+      const recent = await disk.recentFiles({ path: root, days: 14, budgetMs: 5000 });
+      assert.ok(!recent.error, recent.error);
+      assert.equal(recent.days, 14);
+      assert.equal(recent.touched, 8, `son yazılan sayısı yanlış: ${recent.touched}`);
+      assert.ok(!recent.rows.map((row) => row.name).includes('old.docx'), '400 günlük dosya "son yazılan" çıktı');
+      assert.ok(recent.rows.every((row) => row.hours >= 0 && row.cat), 'güncel satır alanı eksik');
+      assert.ok(recent.rows.every((row, index) => !index || row.mtimeMs <= recent.rows[index - 1].mtimeMs), 'yeniler üstte değil');
+      /* The window is capped at a year on purpose: a wilder `days` must not turn the card into a
+         full-drive sort, and the card has to report the window it actually applied. */
+      const wide = await disk.recentFiles({ path: root, days: 500, budgetMs: 5000 });
+      assert.equal(wide.days, 365, 'gün penceresi tavana sabitlenmedi');
+      assert.equal(wide.touched, 8, 'tavanlı aralık 400 günlük dosyayı yakaladı');
+      const day = await disk.recentFiles({ path: root, days: 1, budgetMs: 5000 });
+      assert.ok(Math.abs(Date.now() - day.since - 86_400_000) < 5000, `tek gün penceresi yanlış: ${day.days}`);
+      assert.equal((await disk.recentFiles({ path: root, days: -5, budgetMs: 5000 })).days, 1, 'negatif gün tabana inmedi');
+
+      /* 6 · the eater pass. The regression this guards: one huge WinSxS walk used to leave every row
+         behind it at "0 B / yok", which is a lie the card must never print. */
+      const hogs = await disk.systemHogs({ budgetMs: 15000 });
+      assert.ok(!hogs.error, hogs.error);
+      assert.equal(hogs.rows.length, 20, `sistem yiyen sayısı yanlış: ${hogs.rows.length}`);
+      assert.equal(new Set(hogs.rows.map((row) => row.key)).size, 20, 'kalemler tekilleşmedi');
+      assert.deepEqual([...hogs.keys].sort(), hogs.rows.map((row) => row.key).sort(), 'kalem listesiyle satırlar uyuşmuyor');
+      assert.ok(hogs.rows.every((row) => ['ok', 'partial', 'locked', 'missing', 'skipped'].includes(row.state)), 'geçersiz kalem durumu');
+      assert.ok(hogs.rows.every((row) => !row.path.includes('%')), 'ortam değişberi açılmadı');
+      assert.ok(hogs.rows.every((row) => path.isAbsolute(row.path) && typeof row.tipKey === 'string'), 'kalem yolu/tipi eksik');
+      assert.ok(hogs.rows.filter((row) => row.admin).length >= 10 && hogs.rows.some((row) => !row.admin), 'yetki işaretleri dağılımı bozuk');
+      const byKey = Object.fromEntries(hogs.rows.map((row) => [row.key, row]));
+      assert.equal(hogs.skipped, 0, `bütçe dolmadan ${hogs.skipped} satır atlandı`);
+      assert.ok(['ok', 'partial', 'locked'].includes(byKey.winsxs.state), `WinSxS "yok" gösteriliyor: ${byKey.winsxs.state}`);
+      assert.equal(byKey.winsxs.exists, true, 'WinSxS yok sayıldı');
+      assert.ok(byKey.winsxs.bytes > 0, `WinSxS 0 B ölçüldü: ${byKey.winsxs.bytes}`);
+      assert.ok(['ok', 'partial'].includes(byKey.temp.state) && byKey.temp.exists, 'Temp ölçülemedi');
+      assert.equal(byKey.temp.admin, false, 'Temp yetki istiyor gibi görünüyor');
+      assert.ok(byKey.recycle.admin === true && /\$recycle\.bin$/i.test(byKey.recycle.path), 'Geri Dönüşüm kutumu satırı hatalı');
+      assert.ok(['ok', 'locked', 'missing'].includes(byKey.pagefile.state), `sayfa dosyası durumu geçersiz: ${byKey.pagefile.state}`);
+      assert.ok(hogs.rows.every((row) => (row.state === 'missing' ? !row.exists && !row.unreadable : true)), 'yok/erişim yok karıştı');
+      assert.ok(hogs.rows.every((row) => (row.state === 'locked' ? row.unreadable : true)), 'erişim yok işareti eksik');
+      assert.ok(hogs.rows.every((row) => (row.state === 'ok' ? !row.partial && row.files >= 0 : true)), 'ölçüldü işareti tutarsız');
+      assert.ok(hogs.rows.every((row, index) => !index || row.bytes <= hogs.rows[index - 1].bytes), 'yiyenler sıralı değil');
+      assert.ok(hogs.rows.every((row) => (row.state === 'ok' ? row.exists && Number.isFinite(row.bytes) && Number.isInteger(row.files) && row.files >= 0 : true)), 'ölçülmüş satırın sayacı eksik');
+      assert.ok(disk.likelyNeedsAdmin('C:\\System Volume Information') && disk.likelyNeedsAdmin('C:\\$Recycle.Bin\\S-1-5-18') && disk.likelyNeedsAdmin('C:\\Windows\\Temp'), 'yetki gereken yer tanınmadı');
+      assert.equal(disk.likelyNeedsAdmin('C:\\Users\\someone\\Downloads'), false, 'sıradan klasör yetki istiyor');
+
+      /* 7 · who owns the space on a shared machine. */
+      const users = await disk.userProfiles({ budgetMs: 12000 });
+      assert.ok(!users.error, users.error);
+      assert.ok(/\\Users$/i.test(users.path), `kullanıcı kökü yanlış: ${users.path}`);
+      assert.ok(users.rows.length >= 1, 'hiç kullanıcı ölçülmedi');
+      assert.ok(!users.rows.some((row) => /^(default|public)$/i.test(row.name)), 'hesap olmayan klasör listede');
+      assert.ok(users.rows.every((row) => row.bytes >= 0 && typeof row.files === 'number' && row.path && row.name), 'kullanıcı satırı eksik');
+      assert.ok(users.rows.every((row, index) => !index || row.bytes <= users.rows[index - 1].bytes), 'kullanıcılar sıralı değil');
+      assert.equal(users.total, users.rows.reduce((sum, row) => sum + row.bytes, 0), 'kullanıcı toplamı tutmuyor');
+
+      /* 8 · the growth question: a stored baseline versus this scan. */
+      const scan = await disk.scanFolder({ path: root, budgetMs: 5000 });
+      assert.ok(!scan.error, scan.error);
+      const previousSnaps = store.get().diskSnapshots;
+      try {
+        store.update((doc) => { doc.diskSnapshots = []; });
+        assert.deepEqual(disk.snapshots(), [], 'silinmiş geçmiş hâlâ dönüyor');
+        assert.equal(disk.diffScan(scan).first, true, 'kayıt yokken fark uyduruldu');
+        const baseline = { root: scan.path, at: scan.scannedAt - 3600000, total: 1000, truncated: false, children: [{ name: 'video', bytes: 100, isDir: true }, { name: 'gone', bytes: 50, isDir: true }] };
+        store.update((doc) => { doc.diskSnapshots = [baseline]; });
+        const diff = disk.diffScan(scan);
+        assert.equal(diff.first, false, 'kayıtlı geçmiş yok sayıldı');
+        assert.equal(diff.baseline.at, baseline.at, 'ölçüt tarihi yanlış');
+        const delta = Object.fromEntries(diff.rows.map((row) => [row.name, row]));
+        assert.equal(delta.video.delta, 12188, 'büyüme farkı yanlış');
+        assert.equal(delta.gone.delta, -50, 'silinmiş kalem farkı yanlış');
+        assert.equal(delta.gone.gone, true, 'silinmiş işareti yok');
+        assert.equal(delta.video.fresh, false);
+        assert.equal(diff.delta, scan.total - 1000, 'toplam fark yanlış');
+        assert.equal(diff.rows[0].name, 'video', 'en büyük fark üstte değil');
+        assert.ok(diff.rows.every((row) => row.delta !== 0), 'farkı olmayan satır listede');
+        assert.equal(disk.recordScan(scan).saved, true, 'tarama geçmişi kaydedilmedi');
+        assert.equal(disk.recordScan(scan).reason, 'recent', 'aynı klasör kısa sürede ikinci kez kaydedildi');
+        assert.equal(disk.recordScan({ error: 'x' }).saved, false, 'bozuk tarama kaydedildi');
+        /* One row per folder: re-scanning the same path replaces its baseline instead of piling up
+           duplicates the diff card could never use. */
+        const replaced = disk.snapshots();
+        assert.equal(replaced.length, 1, 'aynı klasör geçmişte iki kez duruyor');
+        assert.equal(replaced[0].root, scan.path, 'kaydedilen kök yanlış');
+        assert.equal(replaced[0].children.length, scan.children.length, 'kayıt çocukları eksik');
+        assert.deepEqual(Object.keys(replaced[0].children[0]).sort(), ['bytes', 'isDir', 'name'], 'kayıt çocuk alanları şişkin');
+        assert.ok(replaced[0].at >= baseline.at, 'yeni kayıt eskisinin yerine geçmedi');
+        /* A second folder is a second row, and the newest visit stays on top. */
+        const sub = await disk.scanFolder({ path: path.join(root, 'video'), budgetMs: 4000 });
+        assert.ok(!sub.error, sub.error);
+        assert.equal(disk.recordScan(sub).saved, true, 'ikinci klasör kaydedilmedi');
+        const history = disk.snapshots();
+        assert.equal(history.length, 2, 'geçmiş listesi hatalı');
+        assert.equal(history[0].root, sub.path, 'en yeni kayıt üstte değil');
+        assert.ok(history.some((row) => row.root === scan.path), 'ikinci yazım önceki kökü sildi');
+        assert.equal(disk.diffScan(sub).first, true, 'yeni klasörde geçmiş uyduruldu');
+        assert.ok(disk.clearSnapshots().cleared, 'geçmiş silinmedi');
+        assert.deepEqual(disk.snapshots(), [], 'silme sonrası kayıt duruyor');
+      } finally {
+        store.update((doc) => { doc.diskSnapshots = Array.isArray(previousSnaps) ? previousSnaps : []; });
+      }
+
+      /* 9 · the report the user can keep. */
+      const csv = disk.buildExport(scan, 'csv');
+      assert.ok(/^novus-disk-.+-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.csv$/.test(csv.name), `rapor adı hatalı: ${csv.name}`);
+      const lines = csv.text.split('\r\n');
+      assert.equal(lines[0], 'name,kind,bytes,mib,share_percent,files,partial,category,modified,path', 'csv başlığı değişti');
+      assert.ok(lines.some((line) => line.startsWith('video,dir,12288,')), 'video satırı csvde yok');
+      assert.ok(lines.some((line) => line.startsWith('root.md,file,10,')), 'kök dosyası csvde yok');
+      assert.ok(lines.some((line) => line.startsWith('total,,18918,')), 'toplam satırı hatalı');
+      const quoted = disk.buildExport({ path: 'x', total: 5, scannedAt: 0, children: [{ name: 'a,b.txt', size: 5, isDir: false, mtimeMs: 0 }] });
+      assert.ok(quoted.text.split('\r\n')[1].startsWith('"a,b.txt",file,5,'), 'virgüllü ad tırnaklanmadı');
+      const json = disk.buildExport(scan, 'json');
+      assert.ok(json.name.endsWith('.json') && json.name.startsWith('novus-disk-'), 'json raporu adlandırılamadı');
+      assert.equal(JSON.parse(json.text).total, 18918, 'json taraması bozuk');
+      /* The engine writes exactly where the save dialog pointed it; it never invents a folder. */
+      fs.mkdirSync(expDir, { recursive: true });
+      const saved = await disk.writeExport(path.join(expDir, 'rapor.csv'), scan, 'csv');
+      assert.ok(!saved.error, saved.error);
+      assert.equal(saved.name, 'rapor.csv');
+      assert.equal(saved.format, 'csv');
+      assert.equal(saved.bytes, Buffer.byteLength(csv.text), 'yazılan boyut raporla aynı değil');
+      assert.equal(fs.readFileSync(path.join(expDir, 'rapor.csv'), 'utf8'), csv.text, 'dosyaya başka içerik yazıldı');
+      assert.ok((await disk.writeExport('   ', scan)).error, 'hedefsiz yazım geçti');
+      assert.ok((await disk.writeExport(path.join(expDir, 'yok', 'a.csv'), scan)).error, 'olmayan klasöre yazım sessiz kaldı');
+
+      /* 10 · the live stream the redesigned page paints from. */
+      const steps = [];
+      const streamed = await disk.scanFolder({ path: root, budgetMs: 5000, onProgress: (step) => steps.push(step) });
+      assert.ok(!streamed.error, streamed.error);
+      assert.equal(steps.length, streamed.children.length, 'her kalem bir kez bildirilmedi');
+      assert.equal(steps.at(-1).stage, 'done', 'bitiş bildirimi yok');
+      assert.ok(steps.slice(0, -1).every((step) => step.stage === 'item'), 'akış aşaması bozuk');
+      assert.ok(steps.every((step) => step.path === streamed.path && step.item && typeof step.item.name === 'string'), 'akış kalemi eksik');
+      assert.ok(steps.every((step) => ['name', 'path', 'size', 'isDir', 'files', 'partial', 'mtimeMs', 'cat'].every((key) => key in step.item)), 'akış kalemi alanı eksik');
+      assert.ok(steps.every((step, index) => !index || step.measured > steps[index - 1].measured), 'ölçüm sayacı ilerlemiyor');
+      assert.equal(steps.at(-1).total, streamed.children.length, 'toplam kalem sayısı yanlış');
+      assert.ok(steps.every((step) => step.bytes <= streamed.total), 'akan toplam gerçek toplamı aştı');
+      assert.equal(steps.at(-1).bytes, streamed.total, 'akan toplam ile tarama toplamı farklı');
+      assert.ok(streamed.children.every((item) => item.cat && typeof item.partial === 'boolean'), 'harita satırı alanı eksik');
+      assert.equal(streamed.children[0].name, 'video', 'kök klasörler sıralanmadı');
+      assert.ok(streamed.scannedAt > 0 && streamed.durationMs >= 0 && streamed.budgetMs > 0, 'tarama zaman alanları eksik');
+      assert.equal(streamed.dirs, 4, `klasör sayısı yanlış: ${streamed.dirs}`);
+    } finally {
+      for (const dir of [root, dupRoot, expDir]) fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -1195,12 +1502,876 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       assert.ok(!labels.has(trayDict['tray.quit']), 'tepsi menüsü eski dilde kaldı');
       for (const key of Object.keys(otherDict)) {
         if (!key.startsWith('tray.')) continue;
-        assert.ok(typeof otherDict[key] === 'string' && otherDict[key].length, `tepşi anahtarı boş: ${key}`);
-        assert.notEqual(otherDict[key], trayDict[key], `tepşi anahtarı çevrilmemiş: ${key}`);
+        assert.ok(typeof otherDict[key] === 'string' && otherDict[key].length, `tepsi anahtarı boş: ${key}`);
+        assert.notEqual(otherDict[key], trayDict[key], `tepsi anahtarı çevrilmemiş: ${key}`);
       }
     } finally {
       store.setSettings({ lang: prevLang });
     }
+  });
+
+  /* 1.1.0: Tasarım Stüdyosu. The token table is the whole contract — the settings card cannot show a knob
+     that is not listed here, and a hand-edited or imported profile cannot smuggle a declaration past
+     this gate into a style property. */
+  await check('design studio: token table, sanitiser and store round trip', () => {
+    assert.ok(design.count() >= 50, `stüdyo 50 seçeneğin altında kaldı: ${design.count()}`);
+    const ids = design.TOKENS.tokens.map((token) => token.id);
+    assert.equal(new Set(ids).size, ids.length, 'token tablosunda yinelenen id var');
+    assert.ok(new Set(design.TOKENS.tokens.map((token) => token.g)).size >= 6, 'token grup sayısı az');
+    for (const token of design.TOKENS.tokens) {
+      assert.ok(['bool', 'range', 'select', 'color', 'text'].includes(token.k), `bilinmeyen token türü: ${token.id}`);
+      assert.ok(token.tr && token.en, `çevirisi eksik token: ${token.id}`);
+      /* A token that paints nothing would be a lie in the card: every row either names a CSS variable,
+         names a data- attribute that globals.css reads, or is marked `use: js` for lib/design.js. */
+      assert.ok(Boolean(token.c) + Boolean(token.attr) + (token.use === 'js' ? 1 : 0) === 1, `hedefi belirsiz token: ${token.id}`);
+      if (token.c) assert.ok(token.c.startsWith('--ds-'), `değişken adı sözleşmeye uymuyor: ${token.id}`);
+      if (token.attr) assert.ok(String(token.attr).startsWith('data-'), `nitelik adı sözleşmeye uymuyor: ${token.id}`);
+      if (token.k === 'select') {
+        assert.ok(Array.isArray(token.options) && token.options.some((option) => option.v === String(token.v)), `varsayılanı seçeneklerde yok: ${token.id}`);
+      }
+      if (token.k === 'range') assert.ok(Number.isFinite(token.min) && Number.isFinite(token.max) && token.min < token.max, `aralığı bozuk: ${token.id}`);
+    }
+
+    /* A value equal to the shipped default is dropped, so an untouched studio stays an empty object and
+       the theme is the only thing painting the window. */
+    assert.deepEqual(design.sanitize(design.defaults()), {}, 'varsayılan değer saklandı');
+    const picked = design.sanitize({ accent: '#ffb347', motionOff: true, radius: 1, sidebarWidth: 300, bgMode: 'gradient', textScale: 118 });
+    assert.deepEqual(picked, { accent: '#ffb347', motionOff: true, radius: 1, sidebarWidth: 300, bgMode: 'gradient', textScale: 118 }, 'geçerli tokenlar reddedildi');
+
+    assert.deepEqual(design.sanitize({ bogus: 1, bgMode: 'kaka' }), {}, 'tablo dışı girdi saklandı');
+    assert.equal(design.sanitize({ accent: 'red}body{display:none' }).accent, undefined, 'renk alanından stil sızdı');
+    assert.equal(design.sanitize({ uiFont: 'x; });' }).uiFont, undefined, 'yazı tipi alanı süzülmüyor');
+    assert.equal(design.sanitize({ bgImage: 'url(evil)' }).bgImage, undefined, 'görsel alanı süzülmüyor');
+    assert.equal(design.sanitize({ textScale: 9999 }).textScale, 140, 'aralık kırpılmadı');
+    assert.equal(design.sanitize({ sidebarWidth: 'kaçak' }).sidebarWidth, undefined, 'sayı olmayan değer geçti');
+    assert.equal(design.resolve({ radius: 2 }).accent, '', 'çözümleme varsayılanı getirmedi');
+
+    /* Persistence the way the card uses it: one token per write, never a wholesale replacement. */
+    const previous = JSON.parse(JSON.stringify(store.get().settings.design ?? {}));
+    store.setSettings({ design: { accent: '#ffb347' } });
+    store.setSettings({ design: { motionOff: true } });
+    assert.equal(store.get().settings.design.accent, '#ffb347', 'ikinci yazım ilk tokenı sildi');
+    assert.equal(store.get().settings.design.motionOff, true, 'token kalıcı olmadı');
+
+    /* The load path is the import path: a profile that arrives with junk has to be filtered there too. */
+    store.save();
+    const file = store.file;
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    doc.settings.design = { accent: 'oklch(0.7 0.2 30); rm', radius: 0, bogus: 3 };
+    fs.writeFileSync(file, JSON.stringify(doc), 'utf8');
+    store.loaded = false;
+    assert.deepEqual(store.load().settings.design, {}, 'bozuk profil filitreden geçmedi');
+    store.setSettings({ design: previous });
+  });
+
+  /* 1.1.0: yerleşik reklam engelleyici. Everything below is offline — `match()` and `inspect()` are the
+     very functions the webRequest hook calls, so a passing check is a passing blocker. */
+  await check('adblock: filter list compiles, blocks and exempts', () => {
+    const st = adblock.status();
+    assert.ok(st.ok && fs.existsSync(st.builtInFile), 'yerleşik filtre dosyası bulunamadı');
+    assert.ok(st.hosts >= 80, `alan kuralları derlenmemiş: ${st.hosts}`);
+    assert.ok(st.patterns >= 15, `desen kuralları kaybolmuş: ${st.patterns}`);
+    assert.ok(st.cosmetic >= 20, `öğe gizleme kuralları az: ${st.cosmetic}`);
+    assert.ok(st.exceptions >= 4, 'istisnalar yok olmuş');
+    assert.equal(st.dropped, 0, `listede çöpe giden satır var: ${st.dropped}`);
+    assert.ok(st.customRules.length === 0 && st.listFiles.length === 0, 'test profili kirli bıraktı');
+
+    for (const url of ['https://www.google-analytics.com/analytics.js', 'https://stats.g.doubleclick.net/r/1', 'https://cdn.criteo.com/x/y.js', 'https://host.example.com/adserver/bid', 'https://x.example.com/pagead/js/adsbygoogle.js']) {
+      assert.ok(adblock.match(url, { type: 'script' }), `engellenmesi gereken adres geçti: ${url}`);
+    }
+    for (const url of ['https://example.com/', 'https://api.github.com/repos', 'http://localhost:5173/main.jsx', 'https://www.youtube.com/watch?v=x']) {
+      assert.equal(adblock.match(url, { type: 'script' }), null, `alması gereken adres engellendi: ${url}`);
+    }
+    /* The exception lane has to beat the generic `/analytics.js` shape, or YouTube stops working. */
+    assert.equal(adblock.match('https://www.youtube.com/api/stats/analytics.js', { type: 'script' }), null, 'istisna çalışmadı');
+    /* `$script` is a real restriction, not decoration. */
+    assert.equal(adblock.match('https://x.example.com/pagead/js/adsbygoogle.js', { type: 'image' }), null, 'tür kısıtı yok sayıldı');
+
+    const css = adblock.cosmeticCss();
+    assert.ok(css.includes('.adsbygoogle') && css.includes('!important'), 'kozmetik CSS üretilmedi');
+
+    /* A personal rule joins the live table on the spot and leaves it again. */
+    const added = adblock.addRule('||novus-selftest-ads.test^');
+    assert.equal(added.ok, true, 'kişisel kural eklenemedi');
+    assert.ok(adblock.match('https://a.novus-selftest-ads.test/x.js', {}), 'kişisel kural devreye girmedi');
+    assert.ok(adblock.addRule('||novus-selftest-ads.test^').error, 'aynı kural iki kez kabul edildi');
+    assert.ok(adblock.removeRule('||novus-selftest-ads.test^').ok, 'kural kaldırılamadı');
+    assert.equal(adblock.match('https://a.novus-selftest-ads.test/x.js', {}), null, 'kaldırılan kural hâlâ çalışıyor');
+
+    /* The counter is the promise of the card: a cancelled request moves it, the top list names it and a
+       reset zeroes it. `quiet()` keeps the whole run off the operator’s real profile. */
+    assert.equal(adblock.quiet(), true, 'selftest sırasında diske yazılıyor');
+    const before = adblock.status().total;
+    assert.equal(adblock.inspect('https://stats.g.doubleclick.net/r/2', { type: 'script' }), true, 'istek iptal edilmedi');
+    assert.equal(adblock.inspect('https://example.com/', {}), false, 'temiz istek iptal edildi');
+    assert.equal(adblock.status().total, before + 1, 'sayaç artmadı');
+    assert.ok(adblock.top().some((row) => row.host === 'doubleclick.net'), 'en çok engellenen listesi boş');
+    assert.equal(adblock.reset().total, 0, 'sayaç sıfırlanmadı');
+    assert.equal(adblock.test('not-a-url').error !== undefined, true, 'geçersiz adres sınandı gibi geçti');
+    assert.equal(adblock.test('https://google-analytics.com/a.js').blocked, true, 'kuru deneme yanlış yanıtladı');
+
+    /* The switch is the one the settings card flips: off means nothing is cancelled at all. */
+    adblock.setEnabled(false);
+    assert.equal(adblock.inspect('https://www.google-analytics.com/analytics.js', { type: 'script' }), false, 'kapalıyken de engellendi');
+    assert.equal(adblock.status().enabled, false, 'durum anahtarı yansıtmıyor');
+    adblock.setEnabled(true);
+    assert.equal(adblock.status().enabled, true, 'anahtar geri alınamadı');
+  });
+
+  /* 1.1.0: yerleşik ses yükseltici. The gain node itself lives inside the site's document, so from this
+     side two things are provable offline and both are the whole contract: the text that gets injected is a
+     real, idempotent script that names the right level, and the general switch really is general. */
+  await check('volume booster: level maths, injection script and persistence', async () => {
+    const injected = (code) => Number(/set\(([\d.]+)\);\s*$/.exec(code)?.[1]);
+
+    assert.equal(audio.NEUTRAL, 100, 'birlik seviye %100 değil');
+    assert.equal(audio.clamp('kaçak', 200), 100, 'sayı olmayan seviye unityye düşmedi');
+    assert.equal(audio.clamp(-40, 200), 0, 'seviye alttan kırpılmadı');
+    assert.equal(audio.clamp(9999, 400), 400, 'seviye üstten kırpılmadı');
+    assert.equal(audio.hostOf('https://WWW.YouTube.com/watch?v=1'), 'www.youtube.com', 'alan adı çözümü hatalı');
+    assert.equal(audio.hostOf('yerel bir şey'), '', 'geçersiz adres alan sayıldı');
+
+    /* Re-running the patch must be a no-op: an element handed to createMediaElementSource twice throws,
+       and a cross-origin element has to be skipped rather than routed, or the page goes silent. */
+    assert.ok(audio.BOOTSTRAP.includes('if (window.__novusGain) return;'), 'betik yeniden çalışınca bozuluyor');
+    assert.ok(audio.BOOTSTRAP.includes('createMediaElementSource') && audio.BOOTSTRAP.includes('createGain'), 'gain node kurulumu bulunamadı');
+    assert.ok(audio.BOOTSTRAP.includes('crossOrigin') && audio.BOOTSTRAP.includes('createDynamicsCompressor'), 'sayfa betiğinde koruma yok');
+    new Function(audio.BOOTSTRAP);
+    new Function(audio.script(320));
+    assert.equal(injected(audio.script(320)), 3.2, 'seviye betiğe yanlış yazıldı');
+    assert.equal(injected(audio.script('kaçak')), 1, 'bozuk seviye betiğe sızdı');
+    assert.equal(injected(audio.script(90)), 0.9, 'birğin altındaki seviye yuvarlanmadı');
+
+    const st = audio.status();
+    assert.equal(st.ok, true);
+    assert.equal(st.enabled, true, 'yükseltici kapalı doğdu');
+    assert.equal(st.master, 100, 'genel seviye birlik değil');
+    assert.equal(st.tabMax, 400);
+    assert.equal(st.masterMax, 200);
+    assert.ok(st.cap >= st.tabMax, 'tavan sekme sınırının altında');
+    assert.equal(audio.factor(4242), 100, 'açık olmayan sekme yükseltildi');
+    assert.ok((await audio.setTab(4242, 300)).error, 'kapalı sekmeye seviye verildi');
+    assert.ok((await audio.resetTab(4242)).error, 'kapalı sekme sıfırlandı');
+
+    /* A stand-in document records every injection, so the number that reaches the page is testable here
+       instead of only against a live tab. */
+    const seen = [];
+    const view = (url) => ({
+      isDestroyed: () => false,
+      getURL: () => url,
+      executeJavaScript: async (code, options) => {
+        seen.push({ code, gesture: options?.userGesture === true });
+        const target = injected(code) ?? 1;
+        const engaged = target > 1.001;
+        return { target, engaged, state: engaged ? 'running' : 'closed', running: engaged, sources: engaged ? 1 : 0, media: engaged ? 1 : 0, skipped: 0, failed: 0, reason: '' };
+      },
+    });
+
+    try {
+      audio.register(9001, view('https://novus-music.test/bir'), 'https://novus-music.test/bir');
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(seen.length, 1, 'sekme açılınca sayfaya hiçbir şey gönderilmedi');
+      assert.equal(seen[0].gesture, true, 'kullanıcı etkileşimi istenmedi — AudioContext askıda doğar');
+      assert.equal(injected(seen[0].code), 1, 'yeni sekme birlik dışında bir seviyede açıldı');
+      assert.equal(audio.level(9001), 100);
+      assert.equal(audio.factor(9001), 100);
+
+      const moved = await audio.setTab(9001, 180);
+      assert.equal(moved.ok, true, 'sekme seviyesi değişmedi');
+      assert.equal(moved.tab.gain, 180);
+      assert.equal(moved.tab.factor, 180, 'genel seviye %100 iken çarpan farklı');
+      assert.equal(moved.remembered.some((entry) => entry.host === 'novus-music.test' && entry.gain === 180), true, 'alan seviyesi anımsanmadı');
+      assert.equal(moved.tab.engaged, true, 'sayfa raporu sekme satırına işlenmedi');
+      assert.equal(injected(seen.at(-1).code), 1.8, 'sayfaya başka bir seviye gitti');
+
+      /* The general level multiplies the tab's own, and the cap still holds on top of that. */
+      await audio.setMaster(150);
+      assert.equal(audio.factor(9001), 270, 'genel seviye çarpılmadı');
+      assert.equal(injected(seen.at(-1).code), 2.7, 'çarpan sayfaya ulaşmadı');
+      await audio.setTab(9001, 400);
+      assert.equal(audio.factor(9001), 400, 'tavan aşıldı');
+
+      /* The switch is not decoration: the page goes back to unity, but the tab keeps what it was set to. */
+      await audio.setEnabled(false);
+      assert.equal(audio.factor(9001), 100, 'anahtar kapalıyken de yükseltiyor');
+      assert.ok((injected(seen.at(-1).code) ?? 9) <= 1.001, 'kapalıyken sayfaya kazanç uygulandı');
+      assert.equal(audio.level(9001), 400, 'anahtar sekme seviyesini de sildi');
+      await audio.setEnabled(true);
+      assert.equal(audio.factor(9001), 400, 'anahtar geri alınamadı');
+
+      /* A new tab on a remembered host starts where that host was left, without anyone asking twice. */
+      await audio.setMaster(100);
+      audio.register(9002, view('https://novus-music.test/iki'), 'https://novus-music.test/iki');
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(audio.level(9002), 400, 'anımsanan alan seviyesi yeni sekmeye uygulanmadı');
+
+      audio.forget(9001);
+      audio.forget(9002);
+      assert.equal(audio.status().live, 0, 'kapanan sekme unutulmadı');
+      assert.equal(audio.status().tabs.length, 0, 'kapalı sekme satır olarak kaldı');
+
+      /* Persistence, forced rather than awaited: the quit path calls the same flush. */
+      audio.setMaster(120);
+      audio.flush();
+      const doc = JSON.parse(fs.readFileSync(store.file, 'utf8'));
+      assert.equal(doc.audio.master, 120, 'genel seviye kalıcı değil');
+      assert.equal(doc.audio.remember['novus-music.test'], 400, 'alan seviyesi kalıcı değil');
+
+      /* A profile that arrived from somewhere else is filtered on the way back in rather than clamped: a
+         level nobody asked for is dropped, and the general knob returns inside its own range. */
+      doc.audio.master = 9999;
+      doc.audio.remember = { 'a.test': 250, 'b.test': 99999, 'c.test': 'gürültü', 'd.test': 100, '': 300 };
+      fs.writeFileSync(store.file, JSON.stringify(doc), 'utf8');
+      store.loaded = false;
+      const back = audio.reload();
+      assert.equal(back.master, 200, 'genel seviye tavana kırpılmadı');
+      assert.deepEqual(back.remembered.map((entry) => entry.host), ['a.test'], 'bozuk anımsatıcı süzülemedi');
+    } finally {
+      audio.forget(9001);
+      audio.forget(9002);
+      await audio.resetAll();
+      audio.flush();
+    }
+
+    assert.equal(audio.status().master, 100, 'sıfırlama genel seviyeyi yerine koymadı');
+    assert.equal(audio.status().enabled, true, 'sıfırlama anahtarı kapattı');
+    assert.equal(audio.status().remembered.length, 0, 'sıfırlama alan kayıtlarını bıraktı');
+    assert.equal(JSON.parse(fs.readFileSync(store.file, 'utf8')).audio.master, 100, 'test profili kirli bıraktı');
+  });
+
+  /*
+    ---------------------------------------------------------------- 1.1.0 (madde 7): Onar
+    The catalogue is the only thing a person can run, so its integrity is the product's safety story:
+    every row needs a runner, a group and copy in both languages, or the page would show an empty
+    button that does something nobody described.
+  */
+  await check('repair catalogue: every row has copy, a group and a runner', () => {
+    const rows = repair.CATALOG.repairs;
+    const s = repair.stats();
+    assert.equal(s.total, rows.length, 'sayaç katalog ile uyuşmuyor');
+    assert.ok(s.total >= 25, `25 onarım seçeneği koşulunun altında: ${s.total}`);
+    assert.equal(new Set(rows.map((row) => row.id)).size, rows.length, 'tekrarlanan onarım kimliği var');
+    const groups = new Set(repair.CATALOG.groups.map((group) => group.id));
+    assert.ok(groups.size >= 5, `grup sayısı az: ${groups.size}`);
+    assert.ok(s.probes >= 3, 'denenebilecek salt okunur onarım yok denecek kadar az');
+    assert.ok(s.high >= 1, 'yüksek riskli satır işareti kaybolmuş');
+    const kinds = new Set(['command', 'power', 'inspect', 'files']);
+    for (const row of rows) {
+      assert.ok(groups.has(row.g), `${row.id} bilinmeyen grupta: ${row.g}`);
+      assert.ok(['low', 'medium', 'high'].includes(row.risk), `${row.id} riski geçersiz: ${row.risk}`);
+      assert.ok(kinds.has(row.kind), `${row.id} türü geçersiz: ${row.kind}`);
+      assert.equal(typeof row.admin, 'boolean', `${row.id} admin alanı boolean değil`);
+      assert.equal(typeof row.reboot, 'boolean', `${row.id} reboot alanı boolean değil`);
+      assert.equal(typeof row.probe, 'boolean', `${row.id} probe alanı boolean değil`);
+      for (const code of ['tr', 'en']) {
+        assert.ok(String(row[code] ?? '').length > 3, `${row.id} başlığı eksik (${code})`);
+        assert.ok(String(row.desc?.[code] ?? '').length > 12, `${row.id} açıklaması eksik (${code})`);
+        assert.ok(String(row.undo?.[code] ?? '').length > 5, `${row.id} geri alma notu eksik (${code})`);
+      }
+      assert.equal(typeof repair.RUNNERS[row.id], 'function', `${row.id} için çalıştırıcı yok`);
+      /* A mutating row may never claim to be safely testable: the harness lets exactly the `probe`
+         rows through, so a lying flag here would run a real change on a real person. */
+      if (row.probe) assert.ok(!row.admin, `${row.id} hem denenebilir hem yönetici isteyen satır olamaz`);
+      if (row.kind === 'inspect') assert.ok(row.risk !== 'high', `${row.id} salt okunur ama yüksek riskli`);
+    }
+    // Nothing may reach the engine by a name the catalogue does not carry.
+    assert.deepEqual(Object.keys(repair.RUNNERS).sort(), rows.map((row) => row.id).sort(), 'çalıştırıcı tablosu katalogdan saptı');
+  });
+
+  /* The four guards, walked as a table. This is the check that would catch a future row being run
+     without approval: the renderer is not trusted to be the only gate. */
+  await check('repair gates: confirm, ack, harness and admin in that order', () => {
+    const plain = { id: 'düz', risk: 'low', admin: false, probe: true };
+    const high = { ...plain, risk: 'high' };
+    const privileged = { ...plain, admin: true, probe: false };
+    assert.equal(repair.gate(null, { confirm: true, ack: true, elevated: true }), 'unknown', 'olmayan id çalıştırılabiliyor');
+    assert.equal(repair.gate(plain, {}), 'confirm', 'onaysız geçildi');
+    assert.equal(repair.gate(plain, { confirm: 'true' }), 'confirm', 'onay sıkı true değil');
+    assert.equal(repair.gate(plain, { confirm: 1 }), 'confirm', 'onay sayıyla aşıldı');
+    assert.equal(repair.gate(plain, { confirm: true }), null);
+    assert.equal(repair.gate(high, { confirm: true }), 'ack', 'riskli satır ek onaysız geçildi');
+    assert.equal(repair.gate(high, { confirm: true, ack: 'evet' }), 'ack', 'ek onay sıkı true değil');
+    assert.equal(repair.gate(high, { confirm: true, ack: true }), null);
+    assert.equal(repair.gate(plain, { confirm: true, harness: true }), null, 'salt okunur satır deneme modunda reddedildi');
+    assert.equal(repair.gate(privileged, { confirm: true, harness: true, elevated: false }), 'harness', 'deneme modu yazan satırı geçirdi');
+    assert.equal(repair.gate(privileged, { confirm: true, elevated: false }), 'admin', 'yetkisiz satır geçirdi');
+    assert.equal(repair.gate(privileged, { confirm: true, elevated: true }), null);
+    assert.equal(repair.gate(high, {}), 'confirm', 'reddedilme sırası bozuldu');
+
+    const table = [
+      [{ timedOut: true, code: 0 }, 'timeout'],
+      [{ timedOut: true, ok: false, code: null }, 'timeout'],
+      [{ code: 0, ok: false }, 'failed'],
+      [{ code: 0 }, 'done'],
+      [{ code: 5, ok: true }, 'partial'],
+      [{ code: null, ok: true }, 'partial'],
+    ];
+    for (const [input, want] of table) assert.equal(repair.statusFor(input), want, `durum tablosu: ${JSON.stringify(input)}`);
+  });
+
+  /* The five mappers run on canned text, so a Windows answer nobody expected cannot throw the page. */
+  await check('repair mappers: hosts, PATH, services, tasks and drivers on canned input', () => {
+    const hosts = repair.parseHosts([
+      '# Copyright comment line',
+      '127.0.0.1     localhost',
+      '0.0.0.0 ads.example.test   # pinned by an old list',
+      '::1  localhost',
+      '198.51.100.7 banking.example.test',
+      '',
+      'garbage-line',
+    ].join('\n'), { file: 'hosts.test', size: 90 });
+    assert.equal(hosts.entries, 4, 'hosts satır sayımı: ' + JSON.stringify(hosts));
+    assert.equal(hosts.offSite, 1, 'başka adrese yönelen satır bulunamadı');
+    assert.equal(hosts.blocked, 3, 'sinkhole sayımı yanlış');
+    assert.ok(hosts.findings.some((row) => String(row.value).includes('banking.example.test')), 'şüpheli yönlendirme raporlanmadı');
+    assert.equal(repair.parseHosts('').entries, 0, 'boş hosts çöktü');
+    assert.equal(repair.parseHosts(null).findings.length, 4, 'hosts bulguları eksik');
+    const big = repair.parseHosts('0.0.0.0 a.test', { size: 300 * 1024 });
+    assert.ok(big.findings.some((row) => row.tone === 'destructive'), 'aşırı büyük hosts uyarı vermedi');
+
+    const paths = repair.parsePaths('C:\\Windows;;C:\\Windows\\;C:\\Windows;C:\\Gone;%NOT_SET%\\bin', (item) => /^c:\\windows/i.test(item));
+    assert.equal(paths.total, 5, `PATH girdisi: ${JSON.stringify(paths)}`);
+    assert.equal(paths.stale.length, 2, 'geçersiz PATH girdileri süzülemedi');
+    assert.equal(paths.dupes.length, 2, 'mükerrer PATH girdileri bulunamadı');
+    assert.equal(paths.findings.length, 3 + 2, 'PATH bulguları satır içermedi');
+    assert.deepEqual(repair.parsePaths('', () => true).stale, [], 'boş PATH kurgusal girdi üretti');
+
+    const services = repair.parseServices([
+      { name: 'NetBT', display: 'NetBIOS', start: 'Disabled', deps: '' },
+      { name: 'LanmanServer', display: 'Server', start: 'Auto', deps: 'NetBT, Bowser' },
+      { name: 'Sample', display: 'Sample', start: 'Manual', deps: 'LanmanServer' },
+      { name: 'Nope', start: 'Auto', deps: 'MissingSvc' },
+      { display: 'kimliksiz satır', start: 'Auto' },
+    ]);
+    assert.equal(services.checked, 4, 'servis sayımı kimliksiz satırı da saydı');
+    assert.equal(services.problems.length, 1, `bağımlılık sorunu: ${JSON.stringify(services.problems)}`);
+    assert.equal(services.problems[0].service, 'Server');
+    assert.equal(services.problems[0].dependency, 'NetBIOS');
+    assert.ok(repair.parseServices(null).findings.some((row) => row.tone === 'success'), 'boş servis listesi çöktü');
+
+    const tasks = repair.parseTasks([
+      { name: 'Ok', result: 0 },
+      { name: 'NeverRun', result: 267009 },
+      { name: 'Broken', result: 1 },
+      { name: 'Ghost', result: 0, target: 'C:\\yok.exe', targetSeen: false },
+      { name: 'Alive', result: 0, target: 'C:\\var.exe', targetSeen: true },
+      { result: 5 },
+    ]);
+    assert.deepEqual(tasks.failed.map((row) => row.name), ['Broken'], 'hiç çalışmamış görev başarısız sayıldı');
+    assert.deepEqual(tasks.missing.map((row) => row.name), ['Ghost'], 'hedefi silinmiş görev bulunamadı');
+    assert.equal(tasks.findings.length, 3 + 1 + 1, 'görev bulguları satır içermedi');
+    assert.deepEqual(repair.parseTasks('çöp').failed, [], 'çöp girdi görev listesi üretti');
+
+    /* `31.0.15` must beat `31.0.2`; a text sort puts it first and would delete the newer package. */
+    const drivers = repair.parseDrivers([
+      { published: 'oem1.inf', class: 'Display', provider: 'Nvidia', version: '31.0.1' },
+      { published: 'oem2.inf', class: 'Display', provider: 'Nvidia', version: '31.0.2' },
+      { published: 'oem3.inf', class: 'Display', provider: 'Nvidia', version: '31.0.15' },
+      { published: 'oem4.inf', class: 'Net', provider: 'Intel', version: '1.2' },
+      { published: 'depot.inf', class: 'Sound', provider: 'Realtek', version: '9.9' },
+    ]);
+    assert.equal(drivers.duplicates.length, 2, `eski paket sayımı: ${JSON.stringify(drivers.duplicates)}`);
+    assert.deepEqual(drivers.duplicates.map((row) => row.published), ['oem1.inf', 'oem2.inf'], 'yenisi yerine eskisi korundu');
+    assert.ok(!drivers.duplicates.some((row) => row.published === 'oem4.inf'), 'tek paket bir yedek sayıldı');
+    assert.deepEqual(repair.parseDrivers(null).duplicates, [], 'çöp girdi sürücü üretti');
+  });
+
+  /* Refusals, a genuinely read-only run and the persisted log, through the real engine. Under
+     `--selftest` the harness guard is on, so nothing that touches the machine is reachable here. */
+  await check('repair run: refusals, report shape and the persisted log', async () => {
+    const previousLog = store.get().repairLog ?? [];
+    const previousLang = store.get().settings.lang;
+    try {
+      const catalogue = await repair.list();
+      assert.equal(catalogue.harness, true, 'deneme modu kataloğa işlenmedi');
+      assert.equal(catalogue.repairs.length, catalogue.total);
+      for (const row of catalogue.repairs) {
+        assert.ok(row.title && row.desc && row.undo && row.groupLabel, `${row.id} çevirisi kataloğa düşmedi`);
+        assert.equal(row.blocked, row.admin && !catalogue.elevated ? 'admin' : '', `${row.id} yetki durumu yanlış`);
+      }
+
+      const unknown = await repair.run({ id: 'olecek-bir-id-yok', confirm: true, ack: true });
+      assert.equal(unknown.reason, 'unknown', 'katalogda olmayan id çalıştı');
+      assert.equal(unknown.report.status, 'refused');
+      assert.ok(!unknown.ok && unknown.error, 'ret yanıtı gerekçesiz döndü');
+
+      const unconfirmed = await repair.run({ id: 'hosts-check' });
+      assert.equal(unconfirmed.reason, 'confirm', 'onaysız çalıştırma geçti');
+
+      const mutating = repair.CATALOG.repairs.find((row) => !row.probe);
+      const held = await repair.run({ id: mutating.id, confirm: true, ack: true });
+      assert.ok(['harness', 'admin'].includes(held.reason), `sisteme dokunan satır engellenmedi: ${held.reason}`);
+      assert.equal(held.report.status, 'refused');
+      assert.ok(held.report.lines.length >= 1, 'ret gerekçesi raporda yok');
+
+      const read = await repair.run({ id: 'hosts-check', confirm: true, ack: true });
+      assert.equal(read.report.id, 'hosts-check');
+      assert.ok(['done', 'partial', 'failed'].includes(read.report.status), `salt okunur onarım: ${read.report.status}`);
+      assert.equal(read.ok, read.report.status === 'done', 'başarı bayrağı durumla uyuşmuyor');
+      assert.equal(read.report.reboot, false, 'hosts denetimi yeniden başlatma istemez');
+      assert.equal(typeof read.report.at, 'number', 'rapor damgası yok');
+      assert.ok(read.report.durationMs >= 0, 'süre ölçülmemiş');
+      assert.ok(Array.isArray(read.report.lines) && read.report.lines.length >= 1, 'rapor satırı yok');
+      if (read.report.status === 'done') {
+        assert.ok(read.report.findings.length >= 4, 'denetim bulgusu rapora düşmedi');
+        assert.equal(typeof read.report.counts?.entries, 'number', 'sayaçlar raporlanmadı');
+        assert.equal(
+          read.catalogue.repairs.find((row) => row.id === 'hosts-check').last?.status,
+          'done',
+          'katalog son çalışmayı taşımıyor',
+        );
+      }
+
+      /* A report is shown, not archived: the engine clips what the tool printed before it lands. */
+      const fat = repair.summarise('hosts-check', {
+        status: 'done',
+        code: 0,
+        lines: new Array(60).fill('çıktı satırı'),
+        findings: new Array(99).fill({ label: 'a', value: 1 }),
+      }, Date.now() - 3);
+      assert.equal(fat.lines.length, 14, 'komut çıktısı kırpılmıyor');
+      assert.equal(fat.findings.length, 24, 'bulgu listesi kırpılmıyor');
+
+      assert.equal(typeof (await repair.runSafe({})).error, 'string', 'toplu çalışma onaysız geçti');
+      const bulk = await repair.runSafe({ confirm: true });
+      assert.equal(bulk.ok, true);
+      assert.ok(bulk.total >= 1, 'deneme modunda koşabilecek tek bir güvenli adım yok');
+      assert.equal(bulk.reports.length, bulk.total, 'güvenli adımların raporu eksik');
+      assert.ok(bulk.done >= 1, `güvenli adımların hiçbiri bitmedi: ${JSON.stringify(bulk.reports.map((entry) => [entry.id, entry.status]))}`);
+      for (const entry of bulk.reports) {
+        const row = repair.CATALOG.repairs.find((candidate) => candidate.id === entry.id);
+        assert.equal(row.risk, 'low', `toplu çalışma riskli satıra dokundu: ${entry.id}`);
+        assert.equal(row.admin, false, `toplu çalışma yetki isteyen satıra dokundu: ${entry.id}`);
+      }
+
+      const history = await repair.history();
+      assert.ok(history.log.length >= 1, 'çalışan onarım günlüğe düşmedi');
+      assert.ok(history.log.length <= 40, 'geçmiş sınırı aşıldı');
+      assert.ok(history.log.some((entry) => entry.id === 'olecek-bir-id-yok'), 'red günlüğe yazılmadı');
+      assert.ok(history.log.every((entry, index) => index === 0 || history.log[index - 1].at >= entry.at), 'geçmiş sırası bozuk');
+      for (const entry of history.log) {
+        assert.ok(entry.lines.length <= 14 && entry.findings.length <= 24, 'ham çıktı diske yazılıyor');
+        assert.ok(JSON.stringify(entry).length < 8000, `geçmiş satırı şişti: ${entry.id}`);
+      }
+      assert.equal(JSON.parse(fs.readFileSync(store.file, 'utf8')).repairLog.length, history.log.length, 'onarım geçmişi kalıcı değil');
+
+      /* The catalogue copy follows the stored language, which is why it lives inline in two fields. */
+      const sample = repair.CATALOG.repairs[0];
+      store.setSettings({ lang: 'en' });
+      assert.equal((await repair.list()).repairs.find((row) => row.id === sample.id).title, sample.en, 'katalog dili izlemiyor');
+      store.setSettings({ lang: 'tr' });
+      assert.equal((await repair.list()).repairs.find((row) => row.id === sample.id).title, sample.tr, 'katalog Türkçeye dönmedi');
+
+      const cleared = await repair.clearHistory();
+      assert.deepEqual(cleared.log, [], 'silinen geçmiş yanıtta duruyor');
+      assert.equal(store.get().repairLog.length, 0, 'geçmiş silinmedi');
+      assert.ok((await repair.list()).repairs.every((row) => row.last === null), 'silinen geçti katalogda görünüyor');
+    } finally {
+      store.setSettings({ lang: previousLang });
+      store.update((data) => {
+        data.repairLog = previousLog;
+      });
+    }
+  });
+
+  /*
+    ---------------------------------------------------------------- 1.1.0 (madde 8): Güvenlik Taraması
+    The scan is the one place where the app reads a file name somebody else chose. Every judgement is
+    therefore a pure function over the compiled signature pack, and the pack is checked first: a
+    silently emptied table would turn the whole scan into a reassuring "clean" report.
+  */
+  await check('security pack: the compiled signatures are complete and bilingual', () => {
+    const sig = security.SIG;
+    assert.ok(/^\d{4}\.\d{2}-\d+$/.test(String(sig.version)), `imza seti sürümü biçimsiz: ${sig.version}`);
+    assert.ok(Array.isArray(sig._note) && sig._note.length >= 4, 'imza setinin kaynağı açıklanmamış');
+    assert.ok(sig.extensions.risky.length >= 20, 'şüpheli uzantı listesi kısalmış');
+    for (const ext of ['exe', 'dll', 'sys', 'scr']) {
+      assert.ok(sig.extensions.risky.includes(ext), `madde 8in istediği uzantı yok: ${ext}`);
+    }
+    assert.ok(sig.masquerades.length >= 12, 'sistem ikilisi takibi azalmış');
+    assert.ok(sig.typos.length >= 10, 'bozuk yazım listesi azalmış');
+    assert.ok(sig.knownNames.length >= 25, 'bilinen zararlı/risk aracı adı azalmış');
+    assert.ok(sig.ransomNotes.length >= 15, 'fidye notu adları azalmış');
+    assert.ok(sig.registry.length >= 12, 'kalıcılık anahtarı azalmış');
+    assert.ok(sig.posture.length >= 12, 'duruş denetimi azalmış');
+    assert.ok(sig.processes.windows.length >= 80, 'stok Windows süreç listesi kısalmış');
+    assert.ok(sig.processes.apps.length >= 80, 'bilinen uygulama listesi kısalmış');
+    assert.ok(sig.processes.security.length >= 20, 'güvenlik ürünü süreçleri kısalmış');
+    /* Nothing unverifiable ships: the hash list is the paste-in extension point, not a data source. */
+    assert.equal(sig.knownBadHashes.length, 0, 'doğrulanamayan hash derlenmiş');
+    const dups = (label, list) => assert.equal(new Set(list.map((row) => String(row).toLowerCase())).size, list.length, `tekrarlanan ${label}`);
+    dups('yazım hatası', sig.typos);
+    dups('fidye notu', sig.ransomNotes);
+    dups('imza adı', sig.knownNames.map((row) => row.name));
+    dups('duruş kimliği', sig.posture.map((row) => row.id));
+    dups('kalıcılık kimliği', sig.registry.map((row) => row.id));
+    dups('katman kimliği', [...sig.patterns.map((row) => row.id), ...sig.taskHints.map((row) => row.id)]);
+    for (const row of sig.masquerades) {
+      assert.ok(row.name.endsWith('.exe'), `taklit satırı uzantısız: ${row.name}`);
+      assert.ok(Array.isArray(row.expect) && row.expect.length >= 1, `${row.name} beklenen yolu yok`);
+      assert.ok(['low', 'medium', 'high'].includes(row.severity), `${row.name} ağırlığı geçersiz`);
+      for (const code of ['tr', 'en']) assert.ok(String(row.why?.[code] ?? '').length > 12, `${row.name} gerekçesi eksik (${code})`);
+    }
+    for (const row of sig.knownNames) {
+      assert.ok(row.family, `${row.name} ailesi yok`);
+      for (const code of ['tr', 'en']) assert.ok(String(row.why?.[code] ?? '').length > 8, `${row.name} gerekçesi eksik (${code})`);
+    }
+    for (const row of sig.posture) {
+      for (const code of ['tr', 'en']) {
+        assert.ok(String(row.title?.[code] ?? '').length > 4, `${row.id} başlığı eksik (${code})`);
+        assert.ok(String(row.why?.[code] ?? '').length > 12, `${row.id} açıklaması eksik (${code})`);
+      }
+    }
+    for (const row of sig.patterns) assert.doesNotThrow(() => new RegExp(row.regex, 'i'), `kalıp derlenmiyor: ${row.id}`);
+    for (const row of sig.taskHints) {
+      const known = new Set(sig.patterns.map((pattern) => pattern.id));
+      assert.ok(row.regex || known.has(row.hint), `${row.id} kalıbı tanınmıyor`);
+    }
+    for (const row of sig.registry) assert.ok(/^HK(CU|LM)\\/i.test(row.key), `kayıt yolu biçimsiz: ${row.key}`);
+    assert.equal(security.LAYER_IDS.length, 6, 'katman sayısı altı değil');
+    assert.deepEqual(Object.keys(security.LAYER_RUNNERS).sort(), [...security.LAYER_IDS].sort(), 'katman çalıştırıcısı eksik');
+    assert.ok(security.BUDGET.files > 0 && security.BUDGET.storedFindings > 0, 'tarama bütçesi tanımsız');
+  });
+
+  /* Every mapper runs on canned input: what a Windows answer nobody expected must not do is throw. */
+  await check('security mappers: names, commands, hosts, processes and verdicts on canned input', () => {
+    const win = process.env.SystemRoot || 'C:\\Windows';
+    const temp = process.env.TEMP || path.join(win, 'Temp');
+    assert.equal(security.expand('%SystemRoot%\\System32'), path.join(win, 'System32'), 'değişgen açılmadı');
+    assert.equal(security.expand('%TOOPLEM%\\x'), '%TOOPLEM%\\x', 'bilinmeyen değişgen bozuldu');
+    assert.equal(security.pathTrust(path.join(win, 'System32', 'svchost.exe')), 'windows', 'System32 windows sayılmadı');
+    assert.equal(security.pathTrust(path.join(temp, 'x.exe')), 'low', 'Temp düşük güvenilen sayılmadı');
+    assert.equal(security.pathTrust(path.join(win, 'Temp', 'x.exe')), 'low', 'System32\\Temp sistem klasörü sayıldı');
+    assert.equal(security.pathTrust(path.join(process.env.LOCALAPPDATA || '', 'Programs', 'app.exe')), 'exempt', 'meşru kurulum muaflığı işlemedi');
+    assert.equal(security.pathTrust(''), 'unknown', 'boş yol bir yere bağlandı');
+    assert.ok(security.entropy('aaaaaaaaaa') < security.entropy('kq3z1x9f'), 'entropi sıralaması bozuk');
+    assert.equal(security.looksRandom('notepad.exe'), false, 'bildik ad rastgele sayıldı');
+    assert.equal(security.looksRandom('kq3z1x9f.exe'), true, 'rastgele ad kaçtı');
+
+    const typo = security.matchName('scvhost.exe', win);
+    assert.equal(typo.hit, true, 'bozuk yazım adı bulunamadı');
+    assert.equal(typo.severity, 'high', 'yazım hatasının ağırlığı yüksek değil');
+    const spoof = security.matchName('svchost.exe', temp);
+    assert.equal(spoof.hit, true, 'Temp içindeki svchost taklit sayılmadı');
+    assert.equal(spoof.severity, 'high', `düşük güvenilen taklidin ağırlığı: ${spoof.severity}`);
+    const legit = security.matchName('svchost.exe', path.join(win, 'System32'));
+    assert.equal(legit.hit, false, 'meşru svchost bulgu oldu');
+    assert.equal(legit.expected, true, 'beklenen yol ayrımı kaybolmuş');
+    assert.equal(security.matchName('fatura.pdf.exe', temp).sig, 'pattern:double-ext', 'çift uzantı kaçtı');
+    assert.equal(security.matchName('how_to_decrypt.txt', process.env.USERPROFILE || win).sig, 'ransom-note', 'fidye notu kaçtı');
+    assert.equal(security.matchName('mimikatz.exe', temp).family, 'Hacktool/Mimikatz', 'bilinen araç ailesi yanlış');
+    assert.equal(security.matchName('cleanmgr.exe', path.join(win, 'System32')).hit, false, 'meşru sistem aracı imzaya yakalandı');
+
+    const quoted = security.parseCommandline('"C:\\Program Files\\a b\\x.exe" --run now');
+    assert.equal(quoted.exe, 'C:\\Program Files\\a b\\x.exe', 'tırnaklı yol bölündü');
+    assert.equal(quoted.args, '--run now', 'parametreler ayrılmadı');
+    assert.equal(security.parseCommandline('C:\\x\\y.exe -q').exe, 'C:\\x\\y.exe', 'düz yol bölündü');
+    const alone = security.parseCommandline('"C:\\a b\\x.exe"');
+    assert.equal(alone.exe, 'C:\\a b\\x.exe', 'tırnaklı tek yol açılamadı');
+    assert.equal(alone.args, '', 'tırnaklı tek yol parametre uydurdu');
+    assert.deepEqual(security.parseCommandline(''), { exe: '', args: '', raw: '' }, 'boş komut patladı');
+
+    const planted = security.checkCommand('guncelleyici', `"${path.join(temp, 'kq3z1x9f.exe')}"`, { layer: 'startup', source: 'run' });
+    assert.ok(planted.some((row) => row.sig === 'random-low-trust'), 'düşük güvenilen rastgele ikili kaçtı');
+    assert.ok(planted.some((row) => row.path.endsWith('kq3z1x9f.exe')), 'tırnaklı hedef yolu bozuk bırakıldı');
+    /* The same line with a space inside the folder name is what a quoted Run value really looks like. */
+    const spaced = security.checkCommand('tray', `"${path.join(temp, 'arac kutusu', 'kq3z1x9f.exe')}" -gizli`, { layer: 'startup' });
+    assert.ok(spaced.some((row) => row.sig === 'random-low-trust'), 'tırnaklı düşük güvenilen ikili kaçtı');
+    const encoded = security.checkCommand('ps', 'powershell.exe -enc SQBFAFgAVERAQUFE', { layer: 'startup' });
+    assert.ok(encoded.some((row) => row.sig === 'pattern:encoded-power'), 'kodlanmış powershell kaçtı');
+    const lolbin = security.checkCommand('r', `${path.join(win, 'System32', 'certutil.exe')} -urlcache -f http://a/b.exe`, { layer: 'startup' });
+    assert.ok(lolbin.some((row) => row.sig === 'pattern:lolbin'), 'yaşam belirtisi aracı kaçtı');
+    const hijack = security.checkCommand('bg', `"${path.join(process.env.APPDATA || win, 'babylon.exe')}" -run`, { layer: 'startup' });
+    assert.ok(hijack.some((row) => row.sig === 'pattern:browser-hijack'), 'tarayıcı kaçırıcı kaçtı');
+    assert.equal(security.checkCommand('ok', path.join(win, 'System32', 'cleanmgr.exe'), { layer: 'startup' }).length, 0, 'meşru satır bulgu üretti');
+
+    const hosts = security.diffHosts([
+      '# Copyright (c) 1993-2009 Microsoft Corp.',
+      '127.0.0.1       localhost',
+      '0.0.0.0       www.baidu.com',
+      '203.0.113.9   www.paypal.com',
+    ].join('\r\n'), { file: 'hosts', size: 132 });
+    assert.equal(hosts.entries, 3, 'hosts satır sayısı yanlış');
+    assert.equal(hosts.lines, 4, 'hosts ham satır sayısı yanlış');
+    assert.equal(hosts.blocked, 2, 'engelleme sayacı yanlış');
+    assert.deepEqual(hosts.hijacks, ['www.paypal.com → 203.0.113.9'], 'hassas ad yönlendirmesi kaçtı');
+    assert.ok(hosts.findings.some((row) => row.sig === 'hosts-sensitive-redirect' && row.severity === 'high'), 'hosts kaydırma bulgusu üretilmedi');
+    const cleanHosts = security.diffHosts('# Copyright (c) 1993-2009 Microsoft Corp.\r\n127.0.0.1 localhost\r\n');
+    assert.equal(cleanHosts.findings.length, 0, 'normal hosts bulgu üretti');
+    assert.equal(security.diffHosts('').findings.length, 0, 'boş hosts bulgu üretti');
+
+    const net = security.parseNetstat([
+      '  Proto  Local Address          Foreign Address        State           PID',
+      '  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1024',
+      '  TCP    127.0.0.1:54321        0.0.0.0:0              LISTENING       4321',
+      '  TCP    10.0.0.5:443           93.184.216.34:80       ESTABLISHED     99',
+      '  UDP    0.0.0.0:5353           *:*                                    777',
+      '  bogus line',
+    ].join('\n'));
+    assert.ok(net.listening.has(1024) && net.listening.has(4321), 'dinleyen port kaçtı');
+    assert.equal(net.listening.has(99), false, 'kurulmuş bağlantı dinleme sayıldı');
+    assert.ok(net.listening.has(777), 'udp dinlemesi sayılmadı');
+
+    const fakeHost = security.classifyProcess({ name: 'svchost', pid: 4321, path: path.join(temp, 'svchost.exe') }, { listening: net.listening });
+    assert.ok(fakeHost.findings.some((row) => row.sig === 'masquerade:svchost.exe'), 'taklit süreç bulunmadı');
+    assert.ok(fakeHost.known && /low-trust/.test(fakeHost.bucket), 'sistem sürecinin sınıfı yanlış');
+    const ghost = security.classifyProcess({ name: 'zoomer', pid: 4321, path: path.join(temp, 'zoomer.exe'), missing: true }, { listening: net.listening });
+    assert.ok(ghost.findings.some((row) => row.sig === 'ghost-process'), 'hayalet süreç bulunmadı');
+    assert.ok(ghost.findings.some((row) => row.sig === 'unmatched-listener'), 'dinleyen yabancı süreç kaçtı');
+    assert.equal(ghost.bucket, 'unmatched', 'eşi benzeri olmayan süreç sınıflandırılmadı');
+    const browser = security.classifyProcess({ name: 'chrome', pid: 9, path: path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Google\\Chrome\\Application\\chrome.exe') }, { listening: net.listening });
+    assert.equal(browser.known, true, 'bilinen tarayıcı yabancı sayıldı');
+    assert.equal(browser.bucket, 'app', `bilinen süreç sınıfı: ${browser.bucket}`);
+    assert.equal(browser.findings.length, 0, 'bilinen ve yerinde bir süreç bulgu üretti');
+    assert.equal(security.classifyProcess({}, {}).bucket, 'unknown', 'kimliksiz satır patladı');
+
+    /* ConvertTo-Json escapes the backslashes, so the fixture has to carry a real JSON string. */
+    assert.deepEqual(
+      security.parseSignatureList('[{"path":"C:\\\\a.exe","status":"Valid","signer":"CN=Microsoft Windows, OU=X"},{"path":"C:\\\\b.exe","status":"NotSigned","signer":""}]'),
+      {
+        'c:\\a.exe': { status: 'Valid', signer: 'Microsoft' },
+        'c:\\b.exe': { status: 'NotSigned', signer: '' },
+      },
+      'imza çıktısı yanlış çözüldü',
+    );
+    assert.deepEqual(security.parseSignatureList('[{"status":"Valid"}]'), {}, 'yolsuz satır kimlik kazandı');
+    assert.deepEqual(security.parseSignatureList('bu json değil'), {}, 'bozuk imza çıktısı patladı');
+    const hashes = security.parseHashInput(`bir açıklama satırı\n${'a'.repeat(64)} Trojan.Gen\n${'b'.repeat(32)}, Sahte\n`);
+    assert.equal(hashes.length, 2, 'hash listesi yanlış çözüldü');
+    assert.equal(hashes[0].hash, 'a'.repeat(64), 'hash küçültülmedi');
+    assert.equal(hashes[0].severity, 'high', 'içe aktarılan imzanın ağırlığı high değil');
+    assert.ok(hashes[1].family.includes('Sahte'), 'açıklama alanı düştü');
+    assert.equal(security.parseHashInput('zz-64-karakter-degil').length, 0, 'çöp giriş geçti');
+
+    const scored = security.verdictFor([{ severity: 'high' }, { severity: 'medium' }, { severity: 'medium' }, { severity: 'medium' }, { severity: 'low' }]);
+    assert.equal(scored.verdict, 'severe', 'ağır bulgu kararı etkilemedi');
+    assert.equal(scored.total, 5);
+    assert.equal(scored.score, 100 - 26 - 3 * 9 - 3, 'ağırlık toplamı sapmış');
+    assert.equal(security.verdictFor([]).verdict, 'clean', 'boş liste temiz değil');
+    assert.equal(security.verdictFor([{ severity: 'medium' }]).verdict, 'caution', 'tek orta bulgu dikkat istemiyor');
+    assert.equal(security.verdictFor([{ severity: 'low' }, { severity: 'low' }, { severity: 'low' }, { severity: 'low' }, { severity: 'low' }, { severity: 'low' }]).verdict, 'caution', 'birikmiş düşük bulgu görünmüyor');
+    assert.equal(security.verdictFor([{ severity: 'info' }, { severity: 'info' }]).score, 100, 'bilgi satırı puanı düşürüyor');
+    assert.equal(security.verdictFor(new Array(9).fill({ severity: 'high' })).score, 0, 'puç negatif sınıra iniyor');
+    assert.equal(security.verdictFor([{ severity: 'garip' }]).low, 1, 'tanınmayan şiddet sayılmadı');
+
+    const key = security.signatureOf({ layer: 'files', sig: 'x', path: 'C:\\Temp\\a\\' });
+    assert.equal(key, 'files|x|c:\\temp\\a', 'bulgu kimliği kararlı değil');
+    assert.equal(security.signatureOf({ layer: 'files', sig: 'x', path: 'C:\\Temp\\a' }), key, 'aynı bulgu iki kimlik taşıyor');
+    const fat = security.shrink({
+      id: 'scan-1', at: Date.now(), durationMs: 10, deep: true, partial: true, verdict: 'risk', score: 40,
+      high: 1, medium: 6, low: 3, info: 2, total: 12,
+      layers: new Array(9).fill({ id: 'files', status: 'done', ms: 1, count: 3, error: 'x'.repeat(400) }),
+      findings: new Array(200).fill({ layer: 'files', severity: 'high', key: 'files|x|c:\\temp\\a', sig: 's', title: 't', detail: 'd'.repeat(900), path: 'p'.repeat(600), evidence: ['e'.repeat(900)], hint: 'h'.repeat(900) }),
+      ignored: 4,
+    });
+    assert.equal(fat.findings.length, security.BUDGET.storedFindings, 'diske yazılan bulgu kırpılmıyor');
+    assert.equal(fat.layers.length, 9);
+    assert.ok(fat.findings[0].detail.length <= 180 && fat.findings[0].path.length <= 240, 'bulgu alanları kısalıyor değil');
+    assert.deepEqual(fat.counts, { high: 1, medium: 6, low: 3, info: 2, total: 12 }, 'karar sayaçları düşmedi');
+    assert.equal(fat.deep, true);
+    assert.ok(JSON.stringify(fat).length < 40000, 'geçmiş satırı şişiyor');
+    /* A trimmed history has to keep the worst rows, not the first rows it was handed. */
+    const crowded = security.shrink({
+      id: 'scan-2', at: 1,
+      findings: [{ severity: 'info', sig: 'i' }, { severity: 'low', sig: 'l' }, { severity: 'high', sig: 'h' }, ...new Array(30).fill({ severity: 'medium', sig: 'm' })],
+    });
+    assert.equal(crowded.findings.length, security.BUDGET.storedFindings, 'geçmiş bulgu sınırı işlemedi');
+    assert.deepEqual(crowded.findings.slice(0, 4).map((row) => row.severity), ['high', 'medium', 'medium', 'medium'], 'geçmiş en kötü satırları tutmuyor');
+    assert.ok(!crowded.findings.some((row) => row.severity === 'info'), 'bilgi satırı ağır bulguyu sıkıştırdı');
+
+    const snap = {
+      mp: { rtp: false, behavior: true, updated: new Date(Date.now() - 40 * 86400000).toISOString(), set: '1.435.0' },
+      av: [{ name: 'Üçüncü parti', state: 0x11 }],
+      fw: [{ name: 'Domain', on: true }, { name: 'Public', on: false }],
+      smb: true, guest: 'True',
+      reg: { EnableLUA: 0, ConsentPromptBehaviorAdmin: 0, UseLogonCredential: 1, RunAsPPL: 0, fDenyTSConnections: 0, HideFileExt: 1, AUOptions: 1 },
+    };
+    assert.equal(security.postureState('defender-rtp', snap).bad, true, 'kapalı gerçek zamanlı koruma kaçtı');
+    assert.equal(security.postureState('defender-behavior', snap).bad, false, 'açık davranış izleme bulgu oldu');
+    assert.equal(security.postureState('defender-definitions', snap).bad, true, 'kırk günlük imza sayılmadı');
+    assert.equal(security.postureState('defender-definitions', { ...snap, mp: { ...snap.mp, updated: new Date().toISOString() } }).bad, false, 'taze imza bulgu oldu');
+    assert.equal(security.postureState('defender-definitions', { mp: null, reg: {} }).bad, null, 'yanıt vermeyen denetim sayı olamadı');
+    assert.equal(security.postureState('av-registered', snap).bad, false, 'kayıtlı antivirus görünmedi');
+    assert.equal(security.postureState('firewall-profiles', snap).bad, true, 'kapalı profil kaçtı');
+    assert.equal(security.postureState('uac-enabled', snap).bad, true, 'kapalı UAC kaçtı');
+    assert.equal(security.postureState('wdigest', snap).bad, true, 'açık wdigest kaçtı');
+    assert.equal(security.postureState('lsa-ppl', snap).bad, true, 'kapalı PPL kaçtı');
+    assert.equal(security.postureState('hide-file-ext', snap).bad, true, 'gizli uzantılar kaçtı');
+    assert.equal(security.postureState('rdp', snap).bad, true, 'açık uç masaüstü kaçtı');
+    assert.equal(security.postureState('guest', snap).bad, true, 'açık misafir hesabı kaçtı');
+    assert.equal(security.postureState('smb1', snap).bad, true, 'SMBv1 kaçtı');
+    assert.equal(security.postureState('olmayan-denetim', snap).bad, null, 'tanınmayan denetim bulgu sayıldı');
+    const healthy = security.postureState('defender-rtp', { mp: { rtp: true }, av: [], fw: [], reg: {} });
+    assert.equal(healthy.bad, false, 'açık koruma bulgu oldu');
+    assert.ok(/RealTimeProtection=true/.test(healthy.detail), 'kanıt satırı rapora düşmedi');
+  });
+
+  /*
+    The real pass, end to end, in trial mode. Two things are pinned here that the UI cannot check on its
+    own: the scan must not write anything except its own two store keys, and a second request has to
+    join the running one instead of walking the disk twice.
+  */
+  await check('security scan: six read-only layers, a stored report and the hide list', async () => {
+    const previousLog = store.get().securityLog ?? [];
+    const previousRules = store.get().securityRules ?? null;
+    const previousLang = store.get().settings.lang;
+    /* "Read-only" has to mean something checkable: the engine may only touch its own two store keys and
+       exactly one PowerShell scratch file. Everything else would be a change, not a report. */
+    const withoutLog = () => JSON.stringify(Object.fromEntries(Object.entries(store.get()).filter(([key]) => !['securityLog', 'securityRules'].includes(key))));
+    const before = withoutLog();
+    try {
+      store.update((data) => {
+        data.securityLog = [];
+        data.securityRules = { hashes: [], ignored: [] };
+      });
+      /* The scan is a reader: nothing it exports may be named like a change. */
+      for (const name of Object.keys(security)) {
+        assert.ok(!/^(kill|delete|remove|quarantine|apply|write|fix|patch|disable)/.test(name), `tarama yazan bir işlev dışa aktarıyor: ${name}`);
+      }
+      const layers = security.layerList();
+      assert.equal(layers.length, 6, 'katman listesi altı değil');
+      for (const row of layers) assert.ok(row.id && row.label && row.desc, `katman çevirisi eksik: ${row.id}`);
+
+      const steps = [];
+      const res = await security.scan({ onProgress: (step) => steps.push(step) });
+      assert.equal(res.ok, true, `tarama bitmedi: ${JSON.stringify(res.report?.layers ?? res)}`);
+      assert.equal(res.report.layers.length, layers.length, 'katman raporu eksik');
+      assert.ok(steps.length >= layers.length * 2, 'ilerleme olayları akmadı');
+      assert.ok(steps.every((row) => row.step >= 1 && row.total === layers.length && row.label), 'ilerleme biçimi bozuk');
+      assert.deepEqual([...new Set(steps.map((row) => row.layer))].sort(), [...layers.map((row) => row.id)].sort(), 'katman sırası raporlanmadı');
+      assert.ok(['clean', 'caution', 'risk', 'severe'].includes(res.report.verdict), `karar: ${res.report.verdict}`);
+      assert.ok(res.report.score >= 0 && res.report.score <= 100, `puç aralık dışında: ${res.report.score}`);
+      assert.equal(res.report.total, res.report.findings.length, 'sayaç bulgu listesiyle uyuşmuyor');
+      assert.ok(res.report.signature.names >= 25 && res.report.signature.offline === true, 'imza künyesi raporda yok');
+      const broken = res.report.layers.filter((row) => row.status === 'failed');
+      assert.equal(broken.length, 0, `katman patladı: ${JSON.stringify(broken.map((row) => [row.id, row.error]))}`);
+      for (const row of res.report.findings) {
+        assert.ok(['high', 'medium', 'low', 'info'].includes(row.severity), `şiddet: ${row.severity}`);
+        assert.ok(row.layer && row.sig && row.title, 'bulgu alanı eksik');
+        assert.ok(String(row.hint).length > 8, 'bulgu tavsiyesiz çizildi');
+        assert.ok(row.key.startsWith(`${row.layer}|`), 'bulgu kimliği katmanı taşımıyor');
+        assert.ok(row.detail.length <= 300 && row.path.length <= 260, 'bulgu alanı kırpılmamış');
+      }
+      /* Only the log is written; the rest of the saved state comes back byte for byte. */
+      assert.equal(withoutLog(), before, 'güvenlik taraması bir ayarı değiştirdi');
+      const source = fs.readFileSync(path.join(__dirname, 'security.js'), 'utf8');
+      assert.ok(!/\bfsp?\.(appendFile|copyFile|mkdir|rename|rmdir|createWriteStream)\b/.test(source), 'tarama dosyaya yazan bir çağrı taşıyor');
+      assert.deepEqual(source.match(/\bfsp?\.(writeFile|writeFileSync|unlink|unlinkSync|rm)\b/g) ?? [], ['fsp.writeFile', 'fsp.rm'], 'taramanın yazdığı yerler değişmiş');
+      const stored = store.get().securityLog;
+      assert.equal(stored.length, 1, 'rapor günlüğe düşmedi');
+      assert.ok(stored[0].findings.length <= security.BUDGET.storedFindings, 'günlük bulgu listesi kırpılmamış');
+      assert.ok(JSON.stringify(stored[0]).length < 40000, 'geçmiş satırı diske şişiyor');
+      assert.equal(JSON.parse(fs.readFileSync(store.file, 'utf8')).securityLog.length, 1, 'tarama geçmişi kalıcı değil');
+
+      /* Two requests, one walk. `posture` waits on PowerShell, so the second call always arrives first. */
+      const [first, second] = await Promise.all([security.scan({ ids: ['posture'] }), security.scan({ ids: ['posture'] })]);
+      assert.equal(first.report.layers.length, 1, 'tek katman seçeneği işlemedi');
+      assert.equal(second.joined, true, 'eşzamanlı istek ikinci bir yürüyüş başlattı');
+      assert.equal(second.report.id, first.report.id, 'birleşen istek başka rapor taşıyor');
+
+      /* The hide list is what keeps a known-clean machine readable: ignore one, then re-run its layer. */
+      const cheap = await security.scan({ ids: ['hosts'] });
+      const sample = cheap.report.findings[0];
+      if (sample) {
+        assert.equal((await security.ignore(sample.key)).status.rules.ignored, 1, 'gizleme sayılmadı');
+        const hidden = await security.scan({ ids: ['hosts'] });
+        assert.ok(hidden.report.findings.every((row) => row.key !== sample.key), 'gizlenen bulgu yine listelendi');
+        assert.ok(hidden.report.ignored >= 1, 'gizleme sayacı işlemedi');
+      } else {
+        assert.equal((await security.ignore('hosts|deneme|')).status.rules.ignored, 1, 'gizleme listesi sayılmadı');
+      }
+      assert.equal((await security.ignore('')).error ? true : false, true, 'kimliksiz gizleme geçti');
+      await security.clearIgnored();
+      assert.equal(store.get().securityRules.ignored.length, 0, 'gizleme listesi temizlenmedi');
+
+      const added = await security.importHashes(`${'c'.repeat(64)} Deneme.Tr`);
+      assert.equal(added.added, 1, 'hash içe aktarılmadı');
+      assert.equal(added.status.rules.hashes, 1, 'hash künyeye düşmedi');
+      assert.equal((await security.importHashes('bu bir hash değil')).error ? true : false, true, 'çöp giriş geçti');
+      await security.clearHashes();
+      assert.equal(store.get().securityRules.hashes.length, 0, 'hash listesi silinmedi');
+
+      const history = await security.history();
+      assert.ok(history.log.length >= 3, 'her tarama günlüğe düşmedi');
+      assert.ok(history.log.every((row, index) => index === 0 || history.log[index - 1].at >= row.at), 'geçmiş sırası bozuk');
+      assert.equal((await security.status()).running, false, 'biten tarama meşgul görünüyor');
+
+      /* Layer copy follows the stored language, exactly like the repair catalogue. */
+      const seen = {};
+      for (const code of ['tr', 'en']) {
+        store.setSettings({ lang: code });
+        seen[code] = security.layerList().map((row) => row.label).join('|');
+      }
+      assert.notEqual(seen.tr, seen.en, 'katman adları dili izlemiyor');
+      store.setSettings({ lang: previousLang });
+      const back = (await security.layerList()).map((row) => row.label).join('|');
+      assert.equal(back, seen[previousLang], 'dil geri alınmadı');
+
+      const cleared = await security.clearHistory();
+      assert.deepEqual(cleared.log, [], 'silinen geçmiş yanıtta duruyor');
+      assert.equal(store.get().securityLog.length, 0, 'geçmiş silinmedi');
+    } finally {
+      store.setSettings({ lang: previousLang });
+      store.update((data) => {
+        data.securityLog = previousLog;
+        data.securityRules = previousRules ?? { hashes: [], ignored: [] };
+      });
+    }
+  });
+
+  /*
+    Madde 7: Performans became an information panel. One call assembles five independent sources, and
+    the module that answers it must not own a single mutating function — that is the whole difference
+    between the old page and the new one, so it is pinned here rather than left to the UI.
+  */
+  await check('info panel: one payload, five sources, nothing writable', async () => {
+    for (const name of Object.keys(boost)) {
+      assert.ok(!/^(clean|kill|apply|set|write|remove|reset|stop|start)/.test(name), `bilgi paneli yazan bir işlev dışa aktarıyor: ${name}`);
+    }
+
+    /* `os.loadavg()` is a constant zero on Windows, so the percent has to come from two cpu ticks. */
+    const percent = await boost.cpuUsage(120);
+    assert.ok(percent === null || (typeof percent === 'number' && percent >= 0 && percent <= 100), `CPU yüzdesi aralık dışında: ${percent}`);
+
+    const stats = await boost.systemStats();
+    assert.ok(stats.cpu.cores >= 1, 'çekirdek sayısı okunamadı');
+    assert.ok(stats.cpu.percent === null || typeof stats.cpu.percent === 'number', 'CPU yüzdesi alanı yok');
+    assert.equal(stats.memory.used, stats.memory.total - stats.memory.free, 'RAM toplamı yanlış');
+    assert.ok(stats.memory.percent >= 0 && stats.memory.percent <= 100, 'RAM yüzdesi aralık dışında');
+    assert.ok(stats.hostname && stats.arch && stats.release, 'sistem kimliği eksik');
+    assert.ok(stats.uptimeSeconds > 0, 'açık kalma süresi okunamadı');
+
+    const network = await boost.networkInfo();
+    assert.ok(Array.isArray(network.adapters), 'bağdaştırıcı listesi dizi değil');
+    for (const adapter of network.adapters) {
+      assert.ok(adapter.name, 'bağdaştırıcı adsız');
+      for (const key of ['ipv4', 'gateway', 'dns', 'state']) {
+        assert.equal(typeof adapter[key], 'string', `${adapter.name}: ${key} alanı metin değil`);
+      }
+    }
+
+    const panel = await boost.infoPanel();
+    assert.equal(typeof panel.takenAt, 'number', 'panel damgası yok');
+    assert.ok(panel.stats?.cpu && panel.stats?.memory, 'panel çekirdek ölçümlerini taşımıyor');
+    assert.ok(panel.network, 'panelde ağ bölümü yok');
+    for (const key of ['drives', 'disks', 'gpus']) assert.ok(Array.isArray(panel[key]), `${key} dizi değil`);
+    for (const drive of panel.drives) {
+      assert.ok(/^[A-Z]:$/.test(drive.letter), `sürücü adı beklenmedik: ${drive.letter}`);
+      assert.ok(drive.total > 0 && drive.free >= 0 && drive.free <= drive.total, `${drive.letter} boyutları tutarsız`);
+      assert.ok(drive.percent >= 0 && drive.percent <= 100, `${drive.letter} dolum yüzdesi aralık dışında`);
+    }
+    for (const disk of panel.disks) assert.ok(disk.model && typeof disk.size === 'number', 'disk satırı eksik');
+    assert.ok(panel.battery === null || typeof panel.battery === 'object', 'batarya alanı çöp');
+
+    /* The moved half: everything that *does* something is reached through its own guarded module, so
+       a panel that only reads cannot accidentally gain a verb later on. */
+    const ipc = fs.readFileSync(path.join(__dirname, 'ipc.js'), 'utf8');
+    assert.ok(ipc.includes("ipcMain.handle('boost:panel'"), 'boost:panel köprüsü yok');
+    for (const name of ['repair:list', 'repair:run', 'repair:runSafe', 'repair:history', 'repair:clearHistory', 'repair:stats']) {
+      assert.ok(ipc.includes(`ipcMain.handle('${name}'`), `köprü eksik: ${name}`);
+    }
+    const preload = fs.readFileSync(path.join(__dirname, '..', 'preload', 'index.js'), 'utf8');
+    assert.ok(/repair:\s*\{/.test(preload), 'preload onar alanı yok');
   });
 
   await check('renderer bundle is built', () => {
@@ -1662,7 +2833,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
   if (probe) {
     await check('every route renders its page', async () => {
       const result = await probe(`(async () => {
-        const pages = ['hub', 'browser', 'search', 'stream', 'boost', 'disk', 'launcher', 'icons', 'settings'];
+        const pages = ['hub', 'browser', 'search', 'stream', 'boost', 'repair', 'disk', 'launcher', 'icons', 'settings'];
         const view = () => document.querySelector('[data-view]')?.getAttribute('data-view') ?? null;
         for (const p of pages) {
           location.hash = '#/' + p;
@@ -1685,15 +2856,19 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         nav: document.querySelectorAll('[data-nav]').length,
         omni: Boolean(document.querySelector('[data-omni]')),
       })`);
-      assert.equal(result?.nav, 9, 'sidebar rotaları eksik');
+      /* 1.1.0 (madde 7): the Onar page joined the rail, so the strip has ten routes now. */
+      assert.equal(result?.nav, 10, 'sidebar rotaları eksik');
       assert.ok(result?.omni, 'arama çubuğu yok');
     });
 
-    /* 0.7.0 + 0.8.0: the feature cards must actually mount on their pages. */
+    /* 0.7.0 + 0.8.0: the feature cards must actually mount on their pages.
+       1.1.0 (madde 7): the four cards that *do* something moved out of Performans into Onar, and the
+       panel that stayed must show that it has nothing to click. */
     await check('feature cards render on their pages', async () => {
       const result = await probe(`(async () => {
         const need = {
-          boost: ['[data-net-card]', '[data-profile-detect]', '[data-gpu-card]', '[data-weekly-card]'],
+          boost: ['[data-net-card]', '[data-gpu-card]', '[data-info-panel]'],
+          repair: ['[data-repair-card]', '[data-junk-card]', '[data-startup-card]', '[data-game-boost]', '[data-proc-list]', '[data-weekly-card]', '[data-profile-detect]'],
           disk: ['[data-health-card]'],
           launcher: ['[data-games-card]'],
           settings: ['[data-backup-card]', '[data-report-export]', '[data-tray-card]'],
@@ -1769,7 +2944,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         return { ok: true, navBefore };
       })()`);
       assert.ok(result?.ok, `tam ekran doğrulanamadı: ${JSON.stringify(result)}`);
-      assert.equal(result?.navBefore, 9, 'tam ekran öncesi rotalar eksik');
+      assert.equal(result?.navBefore, 10, 'tam ekran öncesi rotalar eksik');
     });
 
     /* The bug the user reported: the palette fell out of the centre into the page
@@ -1881,7 +3056,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         // the expand affordance appears and every route is still reachable.
         // The button is read through its marker — its aria-label is copy.
         if (!document.querySelector('[data-sidebar-expand]')) return { ok: false, reason: 'genişletme düğmesi yok' };
-        if (document.querySelectorAll('[data-nav]').length !== 9) return { ok: false, reason: 'daraltınca rotalar kayboldu' };
+        if (document.querySelectorAll('[data-nav]').length !== 10) return { ok: false, reason: 'daraltınca rotalar kayboldu' };
         if (document.querySelectorAll('[role="tooltip"]').length > 0) return { ok: false, reason: 'tooltip erken açıldı' };
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', altKey: true, bubbles: true }));
         if (!await wait(() => document.querySelector('[data-sidebar="expanded"]'))) return { ok: false, reason: 'Alt+B geri açmadı' };
@@ -1907,6 +3082,130 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         return { ok: true, wide };
       })()`);
       assert.ok(result?.ok, `kullanım kolaylığı kontrolleri başarısız: ${JSON.stringify(result)}`);
+    });
+
+    /*
+      1.1.0: Tasarım Stüdyosu the way the user meets it. The card has to list the whole token table, and a
+      single interaction has to reach <html> in the same frame — a switch for the attribute, a slider for
+      the custom property, a colour field for the palette — then "hepsini sıfırla" must undo the paint as
+      well as the fields. Only markers are read; every word in this card is translated copy.
+    */
+    await check('design studio card edits the document and persists', async () => {
+      const seen = await probe(`(async () => {
+        const wait = async (fn, ms = 9000) => {
+          const deadline = Date.now() + ms;
+          while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+          return false;
+        };
+        const root = document.documentElement;
+        const setValue = (el, value) => {
+          Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(el, String(value));
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        location.hash = '#/settings';
+        if (!await wait(() => document.querySelector('[data-design-card]'))) return { ok: false, reason: 'stüdyo kartı hiç yok' };
+        const chips = [...document.querySelectorAll('[data-design-group]')];
+        const total = chips.reduce((sum, chip) => sum + (Number(chip.querySelector('span')?.textContent) || 0), 0);
+        if (!document.querySelector('[data-design-search]')) return { ok: false, reason: 'arama alanı yok' };
+
+        chips.find((chip) => chip.getAttribute('data-design-group') === 'motion')?.click();
+        if (!await wait(() => document.querySelector('[data-design-switch="motionOff"]'))) return { ok: false, reason: 'hareket grubu açılmadı' };
+        document.querySelector('[data-design-switch="motionOff"]')?.click();
+        if (!await wait(() => root.getAttribute('data-anim') === 'off')) return { ok: false, reason: 'anahtar belgeye işlenmedi' };
+
+        chips.find((chip) => chip.getAttribute('data-design-group') === 'shape')?.click();
+        if (!await wait(() => document.querySelector('[data-design-range="radius"]'))) return { ok: false, reason: 'şekil grubu açılmadı' };
+        setValue(document.querySelector('[data-design-range="radius"]'), 1);
+        if (!await wait(() => root.style.getPropertyValue('--ds-radius') === '1rem')) {
+          return { ok: false, reason: 'köşe ayarı değişkene yazılmadı', got: root.style.getPropertyValue('--ds-radius') };
+        }
+
+        chips.find((chip) => chip.getAttribute('data-design-group') === 'color')?.click();
+        if (!await wait(() => document.querySelector('[data-design-input="accent"]'))) return { ok: false, reason: 'renk grubu açılmadı' };
+        setValue(document.querySelector('[data-design-input="accent"]'), '#ffb347');
+        if (!await wait(() => root.style.getPropertyValue('--ds-primary') === '#ffb347')) return { ok: false, reason: 'vurgu rengi işlenmedi' };
+        const dirty = document.querySelector('[data-design-reset]')?.disabled !== true;
+        if (!dirty) return { ok: false, reason: 'değiştirilmişken sıfırlama pasif kaldı' };
+
+        document.querySelector('[data-design-reset]')?.click();
+        if (!await wait(() => root.getAttribute('data-anim') === 'on'
+          && !root.style.getPropertyValue('--ds-radius')
+          && !root.style.getPropertyValue('--ds-primary'))) {
+          return { ok: false, reason: 'sıfırlama boyamayı geri almadı', anim: root.getAttribute('data-anim'), radius: root.style.getPropertyValue('--ds-radius') };
+        }
+        const resting = document.querySelector('[data-design-reset]')?.disabled === true;
+        location.hash = '#/hub';
+        return { ok: true, total, groups: chips.length, resting };
+      })()`);
+      assert.ok(seen?.ok, `tasarım stüdyosu kartı: ${JSON.stringify(seen)}`);
+      assert.ok(seen.total >= 50, `kart 50 arayüz seçeneğinin altında kaldı: ${seen.total}`);
+      assert.ok(seen.groups >= 6, `grup sekmesi sayısı az: ${seen.groups}`);
+      assert.equal(seen.resting, true, 'sıfırlamadan sonra düğme aktif kaldı');
+      /* The write is async through the bridge; give it a beat, then the profile has to be clean again. */
+      const until = Date.now() + 5000;
+      while (Date.now() < until && Object.keys(store.get().settings.design ?? {}).length) {
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      }
+      assert.deepEqual(store.get().settings.design ?? {}, {}, 'sıfırlanan stüdyo profilde kaldı');
+    });
+
+    /*
+      1.1.0: reklam engelleyici kartı. The counter is the whole promise of the feature — three tiles that
+      carry real numbers — and the master switch has to be a real one: the click lands in the renderer,
+      the write lands in main, and the second click puts it back.
+    */
+    await check('ad blocker card counts and the switch reaches main', async () => {
+      const wasEnabled = adblock.status().enabled;
+      const first = await probe(`(async () => {
+        const wait = async (fn, ms = 9000) => {
+          const deadline = Date.now() + ms;
+          while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+          return false;
+        };
+        location.hash = '#/settings';
+        if (!await wait(() => document.querySelector('[data-adblock-card]'))) return { ok: false, reason: 'kart yok' };
+        const counts = document.querySelectorAll('[data-adblock-count]').length;
+        if (counts < 3) return { ok: false, reason: 'sayaç kutuları eksik', counts };
+        const words = document.querySelector('[data-adblock-card]')?.innerText ?? '';
+        if (!/[0-9]/.test(words)) return { ok: false, reason: 'sayaçta rakam yok' };
+        if (!document.querySelector('[data-adblock-rule]') || !document.querySelector('[data-adblock-add]')) return { ok: false, reason: 'kural kutusu yok' };
+        if (!document.querySelector('[data-adblock-import]') || !document.querySelector('[data-adblock-test]')) return { ok: false, reason: 'liste ve deneme düğmeleri yok' };
+        const top = document.querySelector('[data-adblock-top]') || document.querySelector('[data-adblock-top-empty]');
+        if (!top) return { ok: false, reason: 'en çok engellenen bölümü yok' };
+        const toggle = document.querySelector('[data-adblock-toggle] [role="switch"]');
+        if (!toggle) return { ok: false, reason: 'anahtar bulunamadı' };
+        const state = toggle.getAttribute('data-state');
+        toggle.click();
+        if (!await wait(() => document.querySelector('[data-adblock-toggle] [role="switch"]')?.getAttribute('data-state') !== state)) {
+          return { ok: false, reason: 'anahtar arayüzde değişmedi' };
+        }
+        return { ok: true, counts, state, digits: /[0-9]/.test(words) };
+      })()`);
+      assert.ok(first?.ok, `reklam engelleyici kartı: ${JSON.stringify(first)}`);
+      /* The card wrote through the bridge: main has to disagree with what it said at boot. */
+      const until = Date.now() + 5000;
+      while (Date.now() < until && adblock.status().enabled === wasEnabled) {
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      }
+      assert.equal(adblock.status().enabled, !wasEnabled, 'anahtar main tarafa ulaşmadı');
+      const second = await probe(`(async () => {
+        const wait = async (fn, ms = 9000) => {
+          const deadline = Date.now() + ms;
+          while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+          return false;
+        };
+        /* The switch lives in a card that re-reads main every few seconds, so the live node is
+           queried again instead of trusting the one the first probe clicked. */
+        const live = () => document.querySelector('[data-adblock-toggle] [role="switch"]');
+        location.hash = '#/settings';
+        if (!await wait(() => live())) return { ok: false, reason: 'kart yeniden çizilmedi: ' + location.hash };
+        if (live().getAttribute('data-state') !== '${first.state}') live().click();
+        if (!await wait(() => live()?.getAttribute('data-state') === '${first.state}')) return { ok: false, reason: 'anahtar geri alınmadı' };
+        location.hash = '#/hub';
+        return { ok: true };
+      })()`);
+      assert.ok(second?.ok, `anahtar geri alınamadı: ${JSON.stringify(second)}`);
+      assert.equal(adblock.status().enabled, wasEnabled, 'main taraf eski halinde değil');
     });
   }
 
@@ -1937,6 +3236,67 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       tabs.reattach();
       tabs.disposeAll();
       assert.equal(tabs.snapshot().tabs.length, 0);
+    });
+
+    /*
+      1.1.0 bug fix: a tab opens on the address assigned to it. Nothing belonging to the visible tab
+      may leak into a new one, `activate:false` really means background, an assigned title reaches the
+      strip, and a bare host becomes a loadable URL instead of text `loadURL` refuses.
+    */
+    await check('a new tab opens on its own assigned address', () => {
+      tabs.disposeAll();
+      const first = tabs.createTab('https://novus.invalid/birinci');
+      const second = tabs.createTab('https://novus.invalid/ikinci', { activate: false, title: 'İkinci' });
+      assert.ok(first?.id && second?.id, 'sekme açılamadı');
+      const snap = tabs.snapshot();
+      const urlOf = (id) => snap.tabs.find((tab) => tab.id === id)?.url;
+      assert.equal(urlOf(first.id), 'https://novus.invalid/birinci', 'görünen sekmenin adresi değişti');
+      assert.equal(urlOf(second.id), 'https://novus.invalid/ikinci', 'yeni sekme kendisine atanan adresi açmadı');
+      assert.equal(snap.activeId, first.id, 'arka plan sekmesi odağı çaldı');
+      assert.equal(snap.tabs.find((tab) => tab.id === second.id)?.title, 'İkinci', 'atanan başlık şeride ulaşmadı');
+      const blank = tabs.createTab();
+      assert.equal(urlOf(blank.id) ?? tabs.snapshot().tabs.find((tab) => tab.id === blank.id)?.url, 'about:blank', 'adrese sahip olmayan sekme dolu doğdu');
+      // The address-bar contract.
+      assert.equal(resolveAddress('github.com'), 'https://github.com');
+      assert.equal(resolveAddress('  https://novus.invalid/x '), 'https://novus.invalid/x');
+      assert.equal(resolveAddress(''), 'about:blank');
+      assert.equal(resolveAddress('iki kelime'), 'iki kelime', 'arama ifadesi adres gibi davranamaz');
+      tabs.disposeAll();
+    });
+
+    /*
+      1.1.0 bug fix: leaving fullscreen gives the window back the rectangle it had before. The request
+      goes through the geometry memory (the same path the toolbar button and the F11 accelerator use),
+      because this Electron build emits neither enter- nor leave-fullscreen — the memory is what the
+      app has to rely on, so the memory is what is measured here.
+    */
+    await check('leaving fullscreen restores the saved window rectangle', async () => {
+      const win = typeof getWindow === 'function' ? getWindow() : null;
+      assert.ok(win && !win.isDestroyed(), 'pencere yok');
+      const wait = async (fn, ms = 4000) => {
+        const end = Date.now() + ms;
+        while (Date.now() < end) { if (await fn()) return true; await new Promise((resolve) => setTimeout(resolve, 90)); }
+        return false;
+      };
+      const before = { ...win.getBounds() };
+      fsGeo.reset();
+      fsGeo.note(win);
+      const held = fsGeo.setFullScreen(win, true);
+      assert.ok(win.isFullScreen(), 'tam ekran kurulmadı');
+      assert.ok(held.remembered, 'tam ekrana girerken dikdörtgen hatırlanmadı');
+      const saved = { ...fsGeo.state().remembered };
+      // While the display owns the window, nothing may overwrite the memory.
+      fsGeo.remember(win);
+      fsGeo.note(win);
+      assert.deepEqual(fsGeo.state().remembered, saved, 'tam ekran durumundayken dikdörtgen ezildi');
+      const exit = fsGeo.setFullScreen(win, false);
+      assert.ok(!win.isFullScreen(), 'tam ekrandan çıkılmadı');
+      assert.ok(exit.on === false, 'çıkış bildirimi yanlış');
+      assert.ok(await wait(() => {
+        const now = win.getBounds();
+        return ['x', 'y', 'width', 'height'].every((key) => Math.abs(now[key] - before[key]) <= 1);
+      }, 2500), `pencere eski boyutuna dönmedi (${JSON.stringify(win.getBounds())} ≠ ${JSON.stringify(before)})`);
+      fsGeo.reset();
     });
 
     /*
@@ -2129,6 +3489,194 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
   }
 
   if (tabs && probe) {
+    /*
+      1.1.0 bug fix, end to end through the real button: "+" opens a tab of its own. It used to read
+      the address bar, which mirrors whichever tab is visible, so every new tab reopened the page the
+      user was already looking at (or the default one) instead of its own assigned address.
+    */
+    await check('strip plus button opens a tab of its own', async () => {
+      tabs.disposeAll();
+      const shown = tabs.createTab('https://novus.invalid/gorunen');
+      const result = await probe(`(async () => {
+        const wait = async (fn, ms = 4500) => {
+          const end = Date.now() + ms;
+          while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+          return false;
+        };
+        location.hash = '#/browser';
+        if (!await wait(() => Boolean(document.querySelector('[data-tab-new]')))) return { ok: false, reason: 'yeni sekme düğmesi çizilmedi' };
+        document.querySelector('[data-tab-new]').click();
+        if (!await wait(async () => (await window.novus.tabs.list()).tabs.length === 2)) return { ok: false, reason: 'ikinci sekme açılmadı' };
+        const snap = await window.novus.tabs.list();
+        const fresh = snap.tabs.find((tab) => tab.id !== ${shown.id});
+        const kept = snap.tabs.find((tab) => tab.id === ${shown.id});
+        return { ok: Boolean(fresh && kept), url: fresh?.url ?? '', kept: kept?.url ?? '' };
+      })()`);
+      assert.ok(result?.ok, `yeni sekme düğmesi doğrulanamadı: ${JSON.stringify(result)}`);
+      assert.equal(result.kept, 'https://novus.invalid/gorunen', 'mevcut sekmenin adresi bozuldu');
+      assert.notEqual(result.url, 'https://novus.invalid/gorunen', 'yeni sekme görünür sekmenin adresini açtı');
+      tabs.disposeAll();
+    });
+
+    /*
+      1.1.0: the booster against a real Chromium document. Everything proved above is what we *ask* a page
+      to do; this is the part only Chromium can answer — the AudioContext really reaches `running` from an
+      injected gesture, an element that appears long after the boost is still handed to the gain node, and
+      going back to %100 really releases the page again.
+    */
+    await check('volume booster drives a real document', async () => {
+      tabs.disposeAll();
+      await audio.resetAll();
+
+      /* A short, valid silent WAV, so the page has real media elements to be handed to the gain node. */
+      const wav = Buffer.concat([
+        Buffer.from('RIFF'), Buffer.from([44, 0, 0, 0]), Buffer.from('WAVE'),
+        Buffer.from('fmt '), Buffer.from([16, 0, 0, 0, 1, 0, 1, 0, 0x44, 0xac, 0, 0, 0x88, 0x58, 0x01, 0, 2, 0, 16, 0]),
+        Buffer.from('data'), Buffer.from([8, 0, 0, 0]), Buffer.alloc(8),
+      ]).toString('base64');
+      const player = `data:audio/wav;base64,${wav}`;
+      /* A blank tab has no renderer to talk to, so this one is opened on a page that really loads. */
+      const home = `data:text/html,${encodeURIComponent(`<body><audio id="one" src="${player}"></audio></body>`)}`;
+      const tab = tabs.createTab(home);
+      const view = tabs.viewOf(tab.id);
+      assert.ok(view, 'sekme görünümü bulunamadı');
+
+      /* dom-ready is what hands the document over: wait until the page itself has answered once. */
+      let arrived = null;
+      for (let i = 0; i < 50 && !arrived; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        const entry = audio.status().tabs.find((row) => row.id === tab.id);
+        arrived = entry && entry.media >= 1 ? entry : null;
+      }
+      assert.ok(arrived, 'sekme belgesi yükselticiye hiç ulaşmadı');
+      /* The address has no host of its own, so hand the tab one — the remembered half needs it too. */
+      audio.register(tab.id, view.webContents, 'https://novus-boost.test/oyun');
+
+      const moved = await audio.setTab(tab.id, 180);
+      assert.equal(moved.tab.gain, 180, 'sekme seviyesi kurulmadı');
+      assert.equal(moved.tab.factor, 180, 'genel seviye %100 iken çarpan farklı');
+      assert.ok(moved.remembered.some((entry) => entry.host === 'novus-boost.test'), 'alan seviyesi anımsanmadı');
+      assert.equal(moved.tab.sources, 1, 'sayfadaki ses öğesi kazanca bağlanmadı: ' + JSON.stringify(moved.tab));
+      assert.equal(moved.tab.engaged, true, 'yükseltme devreye girmedi: ' + moved.tab.reason);
+
+      /* Read the page out loud, without re-injecting: this is the graph the site is actually running. */
+      const page = await view.webContents.executeJavaScript('window.__novusGain ? window.__novusGain.read() : null');
+      assert.ok(page, 'sayfa betiği hiç kurulmadı');
+      assert.equal(page.target, 1.8, 'sayfaya giden kazanç farklı: ' + JSON.stringify(page));
+      assert.equal(page.running, true, 'AudioContext çalışmıyor: ' + page.reason);
+      assert.equal(page.engaged, true, 'yükseltme devreye girmedi: ' + page.reason);
+      assert.equal(page.failed, 0, 'sayfa grafiğinde başarısız düğüm var');
+      assert.equal(page.skipped, 0, 'yerel ses öğesi cross-origin sayıldı');
+
+      /* A player that attaches its media long after the page was boosted is the normal case on real sites,
+         and nothing injects here — only the watched document tree can pick the element up. */
+      const late = await view.webContents.executeJavaScript(`(() => {
+        const el = document.createElement('audio');
+        el.src = '${player}';
+        document.body.appendChild(el);
+        return document.querySelectorAll('audio, video').length;
+      })()`, { userGesture: true });
+      assert.equal(late, 2, 'sayfaya ikinci ses öğesi eklenemedi');
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      const grown = await view.webContents.executeJavaScript('window.__novusGain.read()');
+      assert.equal(grown.media, 2, 'sayfadaki ses öğeleri sayılmadı');
+      assert.equal(grown.sources, 2, 'geç gelen ses öğesi gain node a bağlanmadı: ' + JSON.stringify(grown));
+
+      const told = await audio.read(tab.id);
+      assert.equal(told.ok, true, 'main tarafı sayfayı okuyamadı');
+      assert.equal(told.tab.media, 2, 'sekme satırı sayfa raporunu taşımıyor');
+
+      /* %100 has to be reversible — routing cannot be undone, so the element is handed back to the output. */
+      const back = await audio.resetTab(tab.id);
+      assert.equal(back.tab.factor, 100, 'sıfırlama çarpanı geri almadı');
+      const after = await view.webContents.executeJavaScript('window.__novusGain.read()');
+      assert.equal(after.target, 1, 'sayfa hâlâ yükseltilmiş');
+      assert.equal(after.engaged, false, 'sayfa %100 e dönmedi');
+      assert.equal(after.sources, 0, 'ses öğeleri kazançtan çıkarılmadı');
+
+      tabs.disposeAll();
+      assert.equal(audio.status().live, 0, 'kapanan sekme yükselticide bırakıldı');
+      await audio.resetAll();
+      assert.equal(audio.status().remembered.length, 0, 'test profili anımsatıcıyı kirli bıraktı');
+    });
+
+    /*
+      1.1.0: the two surfaces of the booster, driven as the user drives them. One level, two controls — the
+      knob in the browser toolbar and the row in the settings card read the same live state, so moving one
+      has to move the other, and the general slider has to multiply the tab it is applied to.
+    */
+    await check('volume booster card and the toolbar knob move the same tab', async () => {
+      tabs.disposeAll();
+      await audio.resetAll();
+      const tab = tabs.createTab(`data:text/html,${encodeURIComponent('<body>Novus</body>')}`);
+      audio.register(tab.id, tabs.viewOf(tab.id).webContents, 'https://novus-boost.test/oyun');
+      const seen = await probe(`(async () => {
+        const wait = async (fn, ms = 9000) => {
+          const deadline = Date.now() + ms;
+          while (Date.now() < deadline) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+          return false;
+        };
+        const setValue = (el, value) => {
+          Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(el, String(value));
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        const row = '[data-audio-tab="${tab.id}"]';
+
+        location.hash = '#/browser';
+        if (!await wait(() => document.querySelector('[data-audio-boost="${tab.id}"]'))) return { ok: false, reason: 'toolbar düğmesi çizilmedi' };
+        const knob = document.querySelector('[data-audio-boost="${tab.id}"]');
+        if (knob.getAttribute('data-audio-gain') !== '100') return { ok: false, reason: 'düğme birlik seviyede başlamadı', gain: knob.getAttribute('data-audio-gain') };
+        setValue(document.querySelector('[data-audio-slider]'), 220);
+        if (!await wait(() => document.querySelector('[data-audio-boost]')?.getAttribute('data-audio-factor') === '220')) {
+          return { ok: false, reason: 'sekme seviyesi main tarafa ulaşmadı' };
+        }
+        const readout = document.querySelector('[data-audio-value]')?.textContent ?? '';
+        if (!document.querySelector('[data-audio-reset]')) return { ok: false, reason: 'düğmeyi geri alma çıkmadı' };
+
+        location.hash = '#/settings';
+        if (!await wait(() => document.querySelector('[data-audio-card]'))) return { ok: false, reason: 'kart çizilmedi' };
+        if (!await wait(() => document.querySelector(row))) return { ok: false, reason: 'açık sekmenin satırı yok' };
+        if (!document.querySelector('[data-audio-toggle] [role="switch"]')) return { ok: false, reason: 'genel anahtar yok' };
+        if (!document.querySelector('[data-audio-recheck]') || !document.querySelector('[data-audio-reset-all]')) return { ok: false, reason: 'eylem düğmeleri yok' };
+        if (!document.querySelector('[data-audio-remember]')) return { ok: false, reason: 'anımsanan alan listelenmedi' };
+        if (document.querySelector(row).getAttribute('data-audio-tab-gain') !== '220') {
+          return { ok: false, reason: 'kart toolbar daki seviyeyi görmedi', gain: document.querySelector(row).getAttribute('data-audio-tab-gain') };
+        }
+
+        setValue(document.querySelector('[data-audio-master]'), 150);
+        if (!await wait(() => document.querySelector('[data-audio-master-value]')?.textContent === '150%')) return { ok: false, reason: 'genel seviye işlenmedi' };
+        if (!await wait(() => document.querySelector(row)?.getAttribute('data-audio-tab-factor') === '330')) {
+          return { ok: false, reason: 'çarpan satıra yansımadı', factor: document.querySelector(row)?.getAttribute('data-audio-tab-factor') };
+        }
+        document.querySelector('[data-audio-recheck]')?.click();
+
+        const toggle = document.querySelector('[data-audio-toggle] [role="switch"]');
+        const state = toggle.getAttribute('data-state');
+        toggle.click();
+        if (!await wait(() => document.querySelector(row)?.getAttribute('data-audio-tab-state') === 'off')) {
+          return { ok: false, reason: 'anahtar satıra işlenmedi', at: document.querySelector(row)?.getAttribute('data-audio-tab-state') };
+        }
+        toggle.click();
+        if (!await wait(() => toggle.getAttribute('data-state') === state)) return { ok: false, reason: 'anahtar geri alınamadı' };
+
+        document.querySelector('[data-audio-reset-all]')?.click();
+        if (!await wait(() => document.querySelector(row)?.getAttribute('data-audio-tab-gain') === '100'
+          && document.querySelector('[data-audio-master-value]')?.textContent === '100%'
+          && !document.querySelector('[data-audio-remember]'))) {
+          return { ok: false, reason: 'hepsini sıfırla işe yaramadı' };
+        }
+        location.hash = '#/hub';
+        return { ok: true, readout, state };
+      })()`);
+      assert.ok(seen?.ok, `ses yükseltici arayüzü: ${JSON.stringify(seen)}`);
+      assert.equal(seen.readout.trim(), '220%', 'toolbar seviye okuması farklı');
+      /* The card wrote through the bridge and then cleared it again; main has to agree with both halves. */
+      assert.equal(audio.level(tab.id), 100, 'sıfırlama main tarafta sekmede kaldı');
+      assert.equal(audio.status().master, 100, 'sıfırlama genel seviyeyi bırakmadı');
+      assert.equal(audio.status().remembered.length, 0, 'sıfırlama anımsatıcıyı temizlemedi');
+      tabs.disposeAll();
+      assert.equal(audio.status().live, 0, 'test sekmeleri yükselticide kaldı');
+    });
     /* The five structures used to be reviewed with zero open tabs, which hid a crash
        in the tab label helper — so paint real tabs and count what came out. */
     await check('every tab structure paints real tabs', async () => {
@@ -2355,7 +3903,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         const pickedRows = () => [...document.querySelectorAll('[data-junk-row]')]
           .filter((row) => row.querySelector('[data-slot="checkbox"]')?.getAttribute('data-state') === 'checked')
           .map((row) => row.getAttribute('data-junk-row'));
-        location.hash = '#/boost';
+        location.hash = '#/repair';
         if (!await wait(() => document.querySelector('[data-junk-rows]'))) return { ok: false, reason: 'çöp kartı çizilmedi' };
         if (!await wait(() => document.querySelector('[data-junk-row="selftest-ui"]'))) return { ok: false, reason: 'kum hedefi listede yok' };
         /* Leave the sandbox as the only selection: whatever the scan pre-selected is
@@ -2458,10 +4006,10 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         const trace = [];
         const text = (sel) => { const el = document.querySelector(sel); return el ? el.innerText.replace(/\\s+/g, ' ') : ''; };
         try {
-        location.hash = '#/boost';
+        location.hash = '#/repair';
         // A fresh card: the previous flow left a result panel behind, and this check
-        // needs the newly mounted BoostPage (rows present, no result yet).
-        if (!await wait(() => document.querySelector('[data-view="boost"] [data-junk-rows]') && !document.querySelector('[data-junk-result]'))) return { ok: false, reason: 'çöp kartı çizilmedi', trace };
+        // needs the newly mounted RepairPage (rows present, no result yet).
+        if (!await wait(() => document.querySelector('[data-view="repair"] [data-junk-rows]') && !document.querySelector('[data-junk-result]'))) return { ok: false, reason: 'çöp kartı çizilmedi', trace };
         if (!await wait(() => document.querySelector('[data-junk-admin-panel] [data-junk-admin]'))) return { ok: false, reason: 'yönetici adımı düğmesi yok', trace };
         trace.push('admin');
         document.querySelector('[data-junk-admin]').click();
@@ -2598,9 +4146,9 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           setter.call(el, value);
           el.dispatchEvent(new Event('input', { bubbles: true }));
         };
-        location.hash = '#/boost';
+        location.hash = '#/repair';
         if (!await wait(() => document.querySelector('[data-startup-card]') && document.querySelector('[data-game-boost]') && document.querySelector('[data-proc-list]'), 6000)) {
-          return { ok: false, step: 'boost-render' };
+          return { ok: false, step: 'repair-render' };
         }
         if (!await wait(() => document.querySelector('[data-startup-count]'), 20000)) return { ok: false, step: 'startup-count' };
         if (!await wait(() => document.querySelector('[data-game-toggle="gameMode"]'), 12000)) return { ok: false, step: 'game-toggle' };
@@ -2726,6 +4274,74 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       assert.ok(!store.get().engines.some((engine) => (engine.shortcut ?? '').toLowerCase() === 'ste'), 'kısayol izi kaldı');
     });
 
+    /* 1.1.0 (madde 9): the brand files are only real if the shipped bundle paints them — a wrong alias,
+       a tightened CSP or a missing asset all decode to a broken image instead of a failure. */
+    await check('engine logos: settings rows and top bar chips paint the brand files', async () => {
+      const ids = DEFAULT_ENGINES.map((engine) => engine.id);
+      const result = await probe(`(async () => {
+        const ids = ${JSON.stringify(ids)};
+        const wait = async (fn, ms = 9000) => {
+          const deadline = Date.now() + ms;
+          while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 80)); }
+          return false;
+        };
+        const rowLogo = (id) => document.querySelector('[data-engine-row="' + id + '"] img[data-engine-logo="' + id + '"]');
+        const chip = (id) => document.querySelector('[data-engine-strip] img[data-engine-logo="' + id + '"]');
+        const bad = { id: '' };
+        const painted = async (el) => {
+          if (!el || !el.complete || !(el.naturalWidth > 0)) return false;
+          try { await el.decode(); } catch { return false; }
+          return el.getBoundingClientRect().width > 9;
+        };
+        const poll = async (fn, ms = 12000) => {
+          const deadline = Date.now() + ms;
+          for (;;) {
+            const failing = await fn();
+            if (!failing) return '';
+            if (Date.now() > deadline) return failing;
+            await new Promise((r) => setTimeout(r, 90));
+          }
+        };
+        /* Every id is re-read on every pass: a re-render replaces the node and a stale node has no box. */
+        const firstUnpainted = (find) => async () => {
+          for (const id of ids) { if (!await painted(find(id))) { bad.id = id; return id; } }
+          bad.id = '';
+          return '';
+        };
+        const detail = (find) => { const el = find(bad.id); return el ? { present: true, complete: el.complete, naturalWidth: el.naturalWidth, width: Math.round(el.getBoundingClientRect().width), src: String(el.getAttribute('src') ?? '').slice(0, 30) } : { present: false }; };
+        location.hash = '#/settings';
+        if (!await wait(() => document.querySelector('[data-engine-card]') && chip(ids[0]), 9000)) return { ok: false, step: 'mount' };
+        /* The strip lists every engine at once, so it is the cheapest way to see all thirty decode. */
+        const stripBad = await poll(firstUnpainted(chip));
+        if (stripBad) return { ok: false, step: 'strip', bad: stripBad, ...detail(chip) };
+        const chipChips = document.querySelectorAll('[data-engine-strip] > button:has(img[data-engine-logo])').length;
+        /* Only the chips are direct children; the preset buttons live in the block on the right. */
+        const stripChips = document.querySelectorAll('[data-engine-strip] > button').length;
+        /* Rows are paginated twelve at a time: open the tail so the last files get proven too. */
+        for (let i = 0; i < 8 && document.querySelector('[data-engine-more]'); i++) {
+          const before = document.querySelectorAll('[data-engine-row]').length;
+          document.querySelector('[data-engine-more]').click();
+          if (!await wait(() => document.querySelectorAll('[data-engine-row]').length > before, 3000)) break;
+        }
+        const missing = ids.filter((id) => !rowLogo(id));
+        if (missing.length) return { ok: false, step: 'rows', missing };
+        const rowBad = await poll(firstUnpainted(rowLogo));
+        if (rowBad) return { ok: false, step: 'rows-decode', bad: rowBad, ...detail(rowLogo) };
+        const rows = ids.map(rowLogo);
+        const sources = new Set(rows.map((el) => el.getAttribute('src')));
+        const sized = rows.map((el) => Math.round(el.getBoundingClientRect().width));
+        const altless = rows.filter((el) => !el.getAttribute('alt') || !el.getAttribute('title')).length;
+        location.hash = '#/hub';
+        await new Promise((r) => setTimeout(r, 350));
+        return { ok: true, count: ids.length, sources: sources.size, chipChips, stripChips, min: Math.min(...sized), altless };
+      })()`);
+      assert.ok(result?.ok, `marka dosyaları çizilmedi: ${JSON.stringify(result)}`);
+      assert.equal(result.sources, result.count, 'her motorun kendi dosyası bağlanmamış');
+      assert.equal(result.chipChips, result.stripChips, 'üst çip şeritinde harfli plaka kalmış');
+      assert.ok(result.min >= 14, `karo çok küçük çizildi: ${result.min}px`);
+      assert.equal(result.altless, 0, 'logoda erişilebilir etiket yok');
+    });
+
     /* 0.6.0: GPU driver card, scheduled-clean card (sandbox run) and game profiles CRUD. */
     await check('GPU, scheduled clean and profiles cards render and act', async () => {
       const schedRoot = path.join(os.tmpdir(), `novus-sched-ui-${process.pid}`);
@@ -2745,14 +4361,19 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
             setter.call(el, value);
             el.dispatchEvent(new Event('input', { bubbles: true }));
           };
+          /* 1.1.0 (madde 7): the driver card stayed on the information panel, the weekly job and the
+             profiles moved to Onar with everything else that writes. */
           location.hash = '#/boost';
-          if (!await wait(() => document.querySelector('[data-gpu-card]') && document.querySelector('[data-sched-card]') && document.querySelector('[data-profiles-card]'), 7000)) return { ok: false, step: 'cards' };
-          if (!await wait(() => document.querySelector('[data-sched-install]'), 25000)) return { ok: false, step: 'sched-status' };
+          if (!await wait(() => document.querySelector('[data-gpu-card]') && document.querySelector('[data-info-panel]'), 7000)) return { ok: false, step: 'panel-cards' };
           if (!await wait(() => document.querySelector('[data-gpu-card]')?.innerText.length > 40, 20000)) return { ok: false, step: 'gpu-load' };
-          const schedStatus = document.querySelector('[data-sched-status]')?.getAttribute('data-sched-status');
           const gpuRows = document.querySelectorAll('[data-gpu-row]').length;
           const gpuStatuses = [...document.querySelectorAll('[data-gpu-row]')].map((row) => row.getAttribute('data-gpu-status'));
-          const overflow0 = ['[data-gpu-card]', '[data-sched-card]', '[data-profiles-card]'].map((sel) => { const el = document.querySelector(sel); return el ? { sel, sw: el.scrollWidth, cw: el.clientWidth } : { sel, missing: true }; });
+          const overflowGpu = (() => { const el = document.querySelector('[data-gpu-card]'); return el ? { sel: '[data-gpu-card]', sw: el.scrollWidth, cw: el.clientWidth } : { sel: '[data-gpu-card]', missing: true }; })();
+          location.hash = '#/repair';
+          if (!await wait(() => document.querySelector('[data-sched-card]') && document.querySelector('[data-profiles-card]'), 7000)) return { ok: false, step: 'cards' };
+          if (!await wait(() => document.querySelector('[data-sched-install]'), 25000)) return { ok: false, step: 'sched-status' };
+          const schedStatus = document.querySelector('[data-sched-status]')?.getAttribute('data-sched-status');
+          const overflow0 = ['[data-sched-card]', '[data-profiles-card]'].map((sel) => { const el = document.querySelector(sel); return el ? { sel, sw: el.scrollWidth, cw: el.clientWidth } : { sel, missing: true }; });
           const atBefore = document.querySelector('[data-sched-log-row]')?.getAttribute('data-sched-at') ?? '';
           document.querySelector('[data-sched-run]').click();
           if (!await wait(() => {
@@ -2784,7 +4405,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           if (!await wait(() => !document.querySelector('[data-profile-row]'), 5000)) return { ok: false, step: 'prof-remove' };
           location.hash = '#/hub';
           await new Promise((r) => setTimeout(r, 400));
-          return { ok: true, schedStatus, gpuRows, gpuStatuses, overflow0, profOverflow, schedLogRows, schedLogText, rowText, profCountAfterAdd, activeAttr };
+          return { ok: true, schedStatus, gpuRows, gpuStatuses, overflow0, overflowGpu, profOverflow, schedLogRows, schedLogText, rowText, profCountAfterAdd, activeAttr };
         })()`);
         assert.ok(result?.ok, `0.6.0 kartları doğrulanamadı: ${JSON.stringify(result)}`);
         assert.ok(['none', 'installed'].includes(result.schedStatus), 'zamanlanmış durum rozeti yok');
@@ -2793,7 +4414,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         assert.match(result.rowText, /novus-selftest-nope/);
         assert.ok(result.profCountAfterAdd >= 1, 'profil satırı yok');
         assert.equal(result.activeAttr, '0', 'olmayan süreç aktif göründü');
-        for (const card of [...result.overflow0, result.profOverflow].filter(Boolean)) {
+        for (const card of [...result.overflow0, result.overflowGpu, result.profOverflow].filter(Boolean)) {
           assert.ok(!card.missing && card.sw <= card.cw + 1, `0.6.0 kartı yatay taşıyor: ${JSON.stringify(card)}`);
         }
         assert.ok(!fs.existsSync(path.join(schedRoot, 'ui.tmp')), 'UI zamanlanmış çalışması sandbox dosyasını silmedi');
@@ -2803,57 +4424,631 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       }
     });
 
-    /* 0.6.0: disk map page — drives, a real scan of the first drive, treemap bounds. */
-    await check('disk map page: drives, scan, treemap and bounds', async () => {
+    /*
+      Madde 7: Performans is an information panel now. Two things have to hold at once — the panel draws
+      its five sources, and nothing that can change the machine is left on it. The absence assertions
+      are the point: they fail the day somebody moves a button back.
+    */
+    await check('performance page renders as a read-only info panel', async () => {
+      const result = await probe(`(async () => {
+        const wait = async (fn, ms = 22000) => {
+          const deadline = Date.now() + ms;
+          while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+          return false;
+        };
+        /* Mount from the other page so the panel is drawn fresh instead of kept alive. */
+        location.hash = '#/repair';
+        if (!await wait(() => document.querySelector('[data-repair-page]'))) return { ok: false, step: 'repair-mount' };
+        location.hash = '#/boost';
+        if (!await wait(() => document.querySelector('[data-info-panel]'))) return { ok: false, step: 'mount' };
+        /* Five sources land in one round trip; the numbers may only be read once the panel is ready. */
+        if (!await wait(() => document.querySelector('[data-info-panel]')?.getAttribute('data-info-state') === 'ready', 30000)) return { ok: false, step: 'first-load' };
+        if (!await wait(() => document.querySelector('[data-info-card="storage"]')?.innerText.length > 3)) return { ok: false, step: 'drives' };
+        const cards = [...document.querySelectorAll('[data-info-card]')].map((el) => el.getAttribute('data-info-card'));
+        const values = {};
+        for (const card of ['cpu', 'memory', 'storage', 'system']) values[card] = document.querySelector('[data-info-value="' + card + '"]')?.innerText.trim() ?? '';
+        const percents = [...document.querySelectorAll('[data-info-meter]')].map((el) => Number(el.getAttribute('data-info-percent')));
+        const stamp = () => document.querySelector('[data-info-updated]')?.innerText ?? '';
+        const before = stamp();
+        document.querySelector('[data-info-refresh]').click();
+        if (!await wait(() => document.querySelector('[data-info-panel]')?.getAttribute('data-info-state') === 'ready')) return { ok: false, step: 'refresh' };
+        const adapters = document.querySelectorAll('[data-info-adapter]').length;
+        const disks = document.querySelectorAll('[data-info-disk]').length;
+        const gpus = document.querySelectorAll('[data-info-gpu]').length;
+        /* The moved half must not be reachable here, not even as a single switch. */
+        const forbidden = [
+          '[data-junk-card]', '[data-junk-clean]', '[data-startup-card]', '[data-game-boost]', '[data-game-toggle]',
+          '[data-proc-list]', '[data-proc-kill]', '[data-sched-card]', '[data-weekly-card]', '[data-profiles-card]',
+          '[data-repair-card]', '[data-repair-run]', '[role="switch"]',
+        ];
+        const leftovers = forbidden.filter((sel) => document.querySelector('[data-view="boost"] ' + sel));
+        const buttons = document.querySelectorAll('[data-view="boost"] button').length;
+        const footnote = document.querySelector('[data-info-footnote]')?.innerText ?? '';
+        const overflow = ['[data-info-panel]', '[data-info-card="cpu"]', '[data-info-card="network"]', '[data-info-card="disks"]', '[data-info-card="gpu"]'].map((sel) => {
+          const el = document.querySelector(sel);
+          return el ? { sel, sw: el.scrollWidth, cw: el.clientWidth } : { sel, missing: true };
+        });
+        location.hash = '#/hub';
+        return { ok: true, cards, values, percents, before, after: stamp(), adapters, disks, gpus, leftovers, buttons, footnote, overflow };
+      })()`);
+      assert.ok(result?.ok, `bilgi paneli: ${JSON.stringify(result)}`);
+      for (const card of ['cpu', 'memory', 'storage', 'system', 'network', 'disks', 'gpu']) {
+        assert.ok(result.cards.includes(card), `panel kartı çizilmedi: ${card}`);
+      }
+      for (const [card, text] of Object.entries(result.values)) {
+        assert.ok(text.length > 0 && text !== '–', `${card} kartı ölçüm göstermedi: ${text}`);
+      }
+      assert.ok(result.percents.length >= 3 && result.percents.every((p) => p >= 0 && p <= 100), `ölçer değerleri: ${result.percents}`);
+      assert.equal(result.leftovers.length, 0, `Performans'ta hâlâ işlem yapan bir şey var: ${result.leftovers.join(', ')}`);
+      assert.ok(result.buttons >= 1, 'panelde yenileme düğmesi yok');
+      assert.ok(result.after.length > 0, 'yenileme sonrası damga kayboldu');
+      assert.ok(result.footnote.length > 10, 'taşıma notu çizilmedi');
+      for (const card of result.overflow) {
+        assert.ok(!card.missing && card.sw <= card.cw + 1, `bilgi paneli kartı yatay taşıyor: ${JSON.stringify(card)}`);
+      }
+    });
+
+    /*
+      Madde 7 end to end: the catalogue draws, filters, and refuses exactly the way the engine does.
+      Nothing here can change the machine — the harness guard holds the mutating rows back — so the run
+      that is walked through the real buttons is a genuine read, and the high-risk row proves the
+      "anladım" gate rather than a delete.
+    */
+    await check('repair page: catalogue, filter, ack gate, run report and log', async () => {
+      const previousLog = store.get().repairLog ?? [];
+      try {
+        store.update((data) => {
+          data.repairLog = [];
+        });
+        const flow = await probe(`(async () => {
+          const wait = async (fn, ms = 22000) => {
+            const deadline = Date.now() + ms;
+            while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+            return false;
+          };
+          const setInput = (el, value) => {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+            setter.call(el, value);
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+          };
+          const rows = () => [...document.querySelectorAll('[data-repair-row]')].map((row) => row.getAttribute('data-repair-row'));
+          location.hash = '#/repair';
+          if (!await wait(() => document.querySelector('[data-repair-card]') && document.querySelector('[data-repair-rows]'))) return { ok: false, step: 'mount' };
+          if (!await wait(() => rows().length >= 25)) return { ok: false, step: 'rows', got: rows().length };
+          const total = rows().length;
+          const badge = document.querySelector('[data-repair-count]')?.innerText ?? '';
+          const chips = [...document.querySelectorAll('[data-repair-group]')].map((el) => el.getAttribute('data-repair-group'));
+          const elevated = document.querySelector('[data-repair-card]')?.getAttribute('data-repair-elevated');
+          const moved = {
+            junk: Boolean(document.querySelector('[data-junk-card]')),
+            startup: Boolean(document.querySelector('[data-startup-card]')),
+            game: Boolean(document.querySelector('[data-game-boost]')),
+            proc: Boolean(document.querySelector('[data-proc-list]')),
+          };
+          /* Group chips narrow the list to one family. */
+          document.querySelector('[data-repair-group="network"]').click();
+          if (!await wait(() => document.querySelector('[data-repair-group="network"]')?.getAttribute('data-repair-group-active') === '1')) return { ok: false, step: 'chip' };
+          if (!await wait(() => rows().includes('hosts-check') && !rows().includes('temp-clean'))) return { ok: false, step: 'filter', got: rows() };
+          const networkRows = rows().length;
+          document.querySelector('[data-repair-group="all"]').click();
+          if (!await wait(() => rows().length === total)) return { ok: false, step: 'unfilter', got: rows().length };
+          /* Free text search over the title and the description. */
+          setInput(document.querySelector('[data-repair-search]'), 'hosts');
+          if (!await wait(() => rows().length === 1 && rows()[0] === 'hosts-check')) return { ok: false, step: 'search', got: rows() };
+          setInput(document.querySelector('[data-repair-search]'), 'zz-zor-bir-arama');
+          if (!await wait(() => document.querySelector('[data-repair-empty]'))) return { ok: false, step: 'empty' };
+          setInput(document.querySelector('[data-repair-search]'), '');
+          if (!await wait(() => rows().length === total)) return { ok: false, step: 'unsearch' };
+
+          /* The approval dialog: an untickable run button until the risky row is acknowledged. */
+          const high = [...document.querySelectorAll('[data-repair-row][data-repair-risk="high"]')].map((row) => row.getAttribute('data-repair-row'));
+          if (!high.length) return { ok: false, step: 'no-high-row' };
+          document.querySelector('[data-repair-run="' + high[0] + '"]').click();
+          if (!await wait(() => document.querySelector('[data-repair-dialog]'))) return { ok: false, step: 'dialog' };
+          const runBtn = () => document.querySelector('[data-repair-dialog-run]');
+          const gated = runBtn()?.disabled === true;
+          const hasAck = Boolean(document.querySelector('[data-repair-dialog-ack]'));
+          runBtn()?.click();
+          await new Promise((r) => setTimeout(r, 200));
+          const stillOpen = Boolean(document.querySelector('[data-repair-dialog]'));
+          document.querySelector('[data-repair-dialog-ack]').click();
+          if (!await wait(() => runBtn()?.disabled === false)) return { ok: false, step: 'arm', gated, hasAck };
+          document.querySelector('[data-repair-dialog-cancel]').click();
+          if (!await wait(() => !document.querySelector('[data-repair-dialog]'))) return { ok: false, step: 'cancel' };
+          const cancelled = document.querySelectorAll('[data-repair-log-row]').length;
+
+          /* Now run a genuinely read-only repair and read its report off the page. */
+          document.querySelector('[data-repair-run="hosts-check"]').click();
+          if (!await wait(() => document.querySelector('[data-repair-dialog]'))) return { ok: false, step: 'plain-dialog' };
+          const plainNeedsAck = Boolean(document.querySelector('[data-repair-dialog-ack]'));
+          runBtn().click();
+          if (!await wait(() => document.querySelector('[data-repair-report]'), 30000)) return { ok: false, step: 'report' };
+          const status = document.querySelector('[data-repair-report]')?.getAttribute('data-repair-report-status');
+          const reportLines = document.querySelectorAll('[data-repair-report-line]').length;
+          const findings = document.querySelectorAll('[data-repair-report-finding]').length;
+          const exitText = document.querySelector('[data-repair-report-exit]')?.innerText ?? '';
+          const rowBadge = document.querySelector('[data-repair-badge="hosts-check"]')?.innerText ?? '';
+          const lastLine = document.querySelector('[data-repair-last="hosts-check"]')?.innerText ?? '';
+          const logRows = document.querySelectorAll('[data-repair-log-row]').length;
+          const bulk = document.querySelector('[data-repair-bulk]');
+          const bulkEnabled = bulk ? bulk.disabled !== true : false;
+          /* The engine refuses the mutating rows under the harness; the row must say so, not hang. */
+          document.querySelector('[data-repair-run="' + high[0] + '"]').click();
+          if (!await wait(() => document.querySelector('[data-repair-dialog]'))) return { ok: false, step: 're-dialog' };
+          document.querySelector('[data-repair-dialog-ack]').click();
+          if (!await wait(() => runBtn()?.disabled === false)) return { ok: false, step: 're-arm' };
+          runBtn().click();
+          if (!await wait(() => document.querySelector('[data-repair-log-row="' + high[0] + '"]'), 30000)) return { ok: false, step: 'refused-log' };
+          const refusedStatus = document.querySelector('[data-repair-log-row="' + high[0] + '"]')?.getAttribute('data-repair-log-status');
+          const rowStatus = document.querySelector('[data-repair-row="' + high[0] + '"]')?.getAttribute('data-repair-status');
+          const overflow = ['[data-repair-card]', '[data-repair-page]'].map((sel) => {
+            const el = document.querySelector(sel);
+            return el ? { sel, sw: el.scrollWidth, cw: el.clientWidth } : { sel, missing: true };
+          });
+          document.querySelector('[data-repair-clear]').click();
+          if (!await wait(() => !document.querySelector('[data-repair-log-row]'))) return { ok: false, step: 'clear-log' };
+          location.hash = '#/hub';
+          return { ok: true, total, badge, chips, elevated, moved, networkRows, high: high.length, gated, hasAck, stillOpen, cancelled, plainNeedsAck, status, reportLines, findings, exitText, rowBadge, lastLine, logRows, bulkEnabled, refusedStatus, rowStatus, overflow };
+        })()`);
+        assert.ok(flow?.ok, `Onar sayfası: ${JSON.stringify(flow)}`);
+        assert.ok(flow.total >= 25, `katalog satırı ekrana düşmedi: ${flow.total}`);
+        assert.ok(flow.high >= 1, 'riskli satır işareti kaybolmuş');
+        assert.ok(/[0-9]/.test(flow.badge), `sayı rozetinde rakam yok: ${flow.badge}`);
+        assert.deepEqual(
+          ['all', 'network', 'update', 'system', 'services', 'disk', 'cache', 'security'].filter((id) => !flow.chips.includes(id)),
+          [],
+          'grup çipleri eksik',
+        );
+        assert.ok(['true', 'false'].includes(flow.elevated), `yetki bayrağı çizilmedi: ${flow.elevated}`);
+        for (const [name, seen] of Object.entries(flow.moved)) {
+          assert.ok(seen, `taşınan kart Onar sayfasında yok: ${name}`);
+        }
+        assert.ok(flow.networkRows >= 1 && flow.networkRows < flow.total, 'grup filtresi listeyi daraltmadı');
+        assert.equal(flow.gated, true, 'ek onay verilmeden çalıştırma düğme açıktı');
+        assert.equal(flow.hasAck, true, 'riskli satırda onay kutusu yok');
+        assert.equal(flow.stillOpen, true, 'pasif düğme diyaloğu kapatıp işlemi yaptı');
+        assert.equal(flow.cancelled, 0, 'vazgeçilen onarım günlüğe düştü');
+        assert.equal(flow.plainNeedsAck, false, 'salt okunur onarım da onay istiyor');
+        assert.ok(['done', 'partial', 'failed'].includes(flow.status), `rapor durumu: ${flow.status}`);
+        assert.ok(flow.reportLines >= 1, 'rapor içeriği çizilmedi');
+        if (flow.status === 'done') assert.ok(flow.findings >= 1, 'denetim bulgusu çizilmedi');
+        assert.ok(/exit/.test(flow.exitText), `çıkış kodu raporlanmadı: ${flow.exitText}`);
+        assert.ok(flow.rowBadge.length > 0, 'satır sonucu rozetlenmedi');
+        assert.ok(flow.lastLine.length > 0, 'son çalıştırma satırda görünmüyor');
+        assert.ok(flow.logRows >= 1, 'çalışan onarım geçmiş listesinde yok');
+        assert.equal(flow.bulkEnabled, true, 'güvenli adımlar düğmesi pasif');
+        assert.equal(flow.refusedStatus, 'refused', `yazan satır deneme modunda geçmedi: ${flow.refusedStatus}`);
+        assert.equal(flow.rowStatus, 'refused', 'ret satıra işlenmedi');
+        for (const card of flow.overflow) {
+          assert.ok(!card.missing && card.sw <= card.cw + 1, `Onar sayfası yatay taşıyor: ${JSON.stringify(card)}`);
+        }
+        assert.equal(store.get().repairLog.length, 0, 'geçmişi silme düğmesi diske yazmadı');
+      } finally {
+        store.update((data) => {
+          data.repairLog = previousLog;
+        });
+      }
+    });
+
+    /*
+      1.1.0 (madde 8): the security card sits under the repair catalogue. Two cheap layers are picked so the
+      probe never waits on a disk walk, and everything a person can touch is touched: the layer chips, the
+      deep switch, the scan button, the progress bar, the verdict panel, a hidden finding, the pasted hash
+      list and the history clear.
+    */
+    await check('security scan card: layer chips, live progress, verdict, hide list and history', async () => {
+      const previousLog = store.get().securityLog ?? [];
+      const previousRules = store.get().securityRules ?? null;
+      try {
+        store.update((data) => {
+          data.securityLog = [];
+          data.securityRules = { hashes: [], ignored: [] };
+        });
+        const flow = await probe(`(async () => {
+          const wait = async (fn, ms = 70000) => {
+            const deadline = Date.now() + ms;
+            while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 120)); }
+            return false;
+          };
+          const setValue = (el, value) => {
+            const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+            Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+          };
+          const chips = () => [...document.querySelectorAll('[data-security-layer]')];
+          const picked = () => chips().filter((el) => el.getAttribute('data-security-layer-active') === '1').map((el) => el.getAttribute('data-security-layer')).sort().join(',');
+          const findings = () => [...document.querySelectorAll('[data-security-finding]')];
+          location.hash = '#/repair';
+          if (!await wait(() => document.querySelector('[data-security-card]'))) return { ok: false, step: 'mount' };
+          if (!await wait(() => chips().length === 6)) return { ok: false, step: 'chips', got: chips().length };
+          const allOn = picked() === 'files,hosts,posture,processes,signatures,startup';
+          chips().filter((el) => !['hosts', 'posture'].includes(el.getAttribute('data-security-layer'))).forEach((el) => el.click());
+          if (!await wait(() => picked() === 'hosts,posture')) return { ok: false, step: 'narrow', got: picked() };
+          const scanLabel = document.querySelector('[data-security-scan]')?.innerText ?? '';
+          const deepBox = document.querySelector('[data-security-deep]');
+          deepBox.click();
+          const deepOn = deepBox.checked === true;
+          document.querySelector('[data-security-scan]').click();
+          if (!await wait(() => document.querySelector('[data-security-progress]'))) return { ok: false, step: 'progress' };
+          const locked = document.querySelector('[data-security-scan]')?.disabled === true;
+          if (!await wait(() => document.querySelector('[data-security-verdict]'), 70000)) return { ok: false, step: 'verdict' };
+          const verdict = document.querySelector('[data-security-verdict]')?.getAttribute('data-security-verdict');
+          const score = (document.querySelector('[data-security-score]')?.innerText ?? '').trim();
+          const layerRows = document.querySelectorAll('[data-security-layer-row]').length;
+          const badges = ['high', 'medium', 'low', 'info'].map((key) => document.querySelector('[data-security-count="' + key + '"]')?.innerText ?? '');
+          const findingRows = findings().length;
+          const emptyNote = Boolean(document.querySelector('[data-security-empty]'));
+          const logRows = document.querySelectorAll('[data-security-log-row]').length;
+          /* React settles one frame later than the click, so every read after a click has to wait. */
+          document.querySelector('[data-security-filter="high"]')?.click();
+          if (!await wait(() => document.querySelector('[data-security-filter="high"]')?.getAttribute('data-security-filter-active') === '1')) {
+            return { ok: false, step: 'filter', got: document.querySelector('[data-security-filter="high"]')?.getAttribute('data-security-filter-active') };
+          }
+          const highRows = findings().length;
+          const filterActive = document.querySelector('[data-security-filter="high"]')?.getAttribute('data-security-filter-active');
+          document.querySelector('[data-security-filter="all"]')?.click();
+          if (!await wait(() => document.querySelector('[data-security-filter="all"]')?.getAttribute('data-security-filter-active') === '1')) return { ok: false, step: 'filter-all' };
+          let hid = null;
+          if (findings().length) {
+            const countBefore = findings().length;
+            document.querySelector('[data-security-hide]')?.click();
+            hid = await wait(() => document.querySelectorAll('[data-security-finding]').length < countBefore, 15000);
+          }
+          setValue(document.querySelector('[data-security-hash-box]'), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa Trojan.Gen');
+          const importEnabled = document.querySelector('[data-security-import]')?.disabled !== true;
+          document.querySelector('[data-security-import]').click();
+          if (!await wait(() => /1/.test(document.querySelector('[data-security-hash-count]')?.innerText ?? ''))) return { ok: false, step: 'hash' };
+          document.querySelector('[data-security-reload]').click();
+          if (!await wait(() => document.querySelectorAll('[data-security-log-row]').length >= 1)) return { ok: false, step: 'reload' };
+          const signature = document.querySelector('[data-security-signature]')?.innerText ?? '';
+          const overflow = ['[data-security-card]', '[data-repair-page]'].map((sel) => {
+            const el = document.querySelector(sel);
+            return el ? { sel, sw: el.scrollWidth, cw: el.clientWidth } : { sel, missing: true };
+          });
+          document.querySelector('[data-security-clear]').click();
+          if (!await wait(() => !document.querySelector('[data-security-log-row]'))) return { ok: false, step: 'clear' };
+          location.hash = '#/hub';
+          return { ok: true, allOn, scanLabel, deepOn, locked, verdict, score, layerRows, badges, findingRows, emptyNote, logRows, highRows, filterActive, hid, importEnabled, signature, overflow };
+        })()`);
+        assert.ok(flow?.ok, `Güvenlik Taraması kartı: ${JSON.stringify(flow)}`);
+        assert.equal(flow.allOn, true, 'altı katman birden seçili başlamıyor');
+        assert.ok(/[0-9]/.test(flow.scanLabel), `çalıştırma düğmesi katman sayısını taşımıyor: ${flow.scanLabel}`);
+        assert.equal(flow.deepOn, true, 'derin tarama kutusu işaretlenmedi');
+        assert.equal(flow.locked, true, 'tarama sürerken düğme pasif değil');
+        assert.ok(['clean', 'caution', 'risk', 'severe'].includes(flow.verdict), `karar çizilmedi: ${flow.verdict}`);
+        assert.ok(/^\d+$/.test(flow.score), `puç görünmüyor: ${flow.score}`);
+        assert.equal(flow.layerRows, 2, `katman satır sayısı: ${flow.layerRows}`);
+        assert.deepEqual(flow.badges.map((row) => (/[0-9]/.test(row) ? 1 : 0)), [1, 1, 1, 1], 'şiddet sayaçları çizilmedi');
+        if (!flow.findingRows) assert.equal(flow.emptyNote, true, 'boş bulgu listesi açıklanmadı');
+        assert.ok(flow.highRows <= flow.findingRows, 'şiddet filtresi listeyi daraltmadı');
+        assert.equal(flow.filterActive, '1', 'şiddet filtresi seçili görünmüyor');
+        if (flow.findingRows) assert.equal(flow.hid, true, 'bulgu gizleme listeye düşmedi');
+        assert.equal(flow.importEnabled, true, 'hash yazılıyken içe aktarma pasif');
+        assert.ok(/\d/.test(flow.signature), `imza künyesi çizilmedi: ${flow.signature}`);
+        assert.ok(flow.logRows >= 1, 'tarama geçmişe düşmedi');
+        for (const card of flow.overflow) {
+          assert.ok(!card.missing && card.sw <= card.cw + 1, `Güvenlik kartı yatay taşıyor: ${JSON.stringify(card)}`);
+        }
+        assert.equal(store.get().securityLog.length, 0, 'geçmişi silme düğmesi diske yazmadı');
+        assert.equal(store.get().securityRules.hashes.length, 1, 'içe aktarılan hash kalıcı değil');
+      } finally {
+        store.update((data) => {
+          data.securityLog = previousLog;
+          data.securityRules = previousRules ?? { hashes: [], ignored: [] };
+        });
+      }
+    });
+
+    /* 1.1.0 (madde 10): the redesigned page. The map fills while the walk is still running, the three
+       modes draw the same scan, and none of the six view switches may push a tile out of the box. */
+    await check('disk map page: live scan, three map modes and the view switches', async () => {
       const result = await probe(`(async () => {
         const wait = async (fn, ms = 25000) => {
           const deadline = Date.now() + ms;
           while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 120)); }
           return false;
         };
+        const bounds = (ignoreBottom) => {
+          const map = document.querySelector('[data-disk-map]');
+          if (!map) return { tiles: 0, empty: 1, over: 9999, mode: 'none' };
+          const m = map.getBoundingClientRect();
+          let worst = 0, name = '', empty = 0;
+          const tiles = [...map.querySelectorAll('[data-disk-tile]')];
+          for (const el of tiles) {
+            const r = el.getBoundingClientRect();
+            if (!(r.width > 0 && r.height > 0)) empty += 1;
+            const over = Math.max(m.left - r.left, m.top - r.top, r.right - m.right, ignoreBottom ? 0 : r.bottom - m.bottom, 0);
+            if (over > worst) { worst = over; name = el.getAttribute('data-disk-tile'); }
+          }
+          return { tiles: tiles.length, empty, over: Number(worst.toFixed(2)), name, mode: map.getAttribute('data-disk-map-mode'), scroll: map.scrollHeight > map.clientHeight + 1 };
+        };
+        const styleAll = () => [...document.querySelectorAll('[data-disk-tile]')].map((el) => el.getAttribute('style') || '').join('|');
+        const pick = (group, value) => { const el = document.querySelector('[data-disk-view="' + group + '"] [data-disk-view-option="' + value + '"]'); if (el) el.click(); return Boolean(el); };
+        const setValue = (el, value) => {
+          Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(el, String(value));
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        };
         location.hash = '#/disk';
         // The harness window is never shown, so a route swap can take a beat longer than on
         // screen — and by now the suite has already run a real scheduled clean plus its report.
         if (!await wait(() => document.querySelector('[data-disk-page]'), 15000)) return { ok: false, step: 'mount' };
         if (!await wait(() => document.querySelectorAll('[data-disk-drive]').length >= 1, 15000)) return { ok: false, step: 'drives' };
+        const bridge = ['drives', 'scan', 'pick', 'health', 'types', 'largest', 'duplicates', 'empty', 'recent', 'hogs', 'users', 'snapshots', 'diff', 'clearSnapshots', 'export', 'onProgress']
+          .filter((key) => typeof ((window.novus || {}).disk || {})[key] !== 'function');
         const driveCount = document.querySelectorAll('[data-disk-drive]').length;
-        const page = document.querySelector('[data-disk-page]');
-        const pageOverflow = { sw: page.scrollWidth, cw: page.clientWidth };
         document.querySelector('[data-disk-drive]').click();
-        if (!await wait(() => document.querySelector('[data-disk-result]') && document.querySelector('[data-disk-map]') && (document.querySelector('[data-disk-tile]') || document.querySelector('[data-disk-row]')), 30000)) {
-          return { ok: false, step: 'scan', text: (document.querySelector('[data-disk-page]')?.innerText ?? '').slice(0, 160) };
+        /* The promise of the redesign: tiles arrive before the walk is over. */
+        const sawLive = await wait(() => document.querySelector('[data-disk-result][data-disk-busy="1"] [data-disk-progress]') && document.querySelector('[data-disk-result][data-disk-busy="1"] [data-disk-tile]'), 20000);
+        if (!await wait(() => document.querySelector('[data-disk-result][data-disk-busy="0"]') && document.querySelector('[data-disk-list] [data-disk-row]'), 45000)) {
+          return { ok: false, step: 'scan', sawLive, text: (document.querySelector('[data-disk-page]')?.innerText ?? '').slice(0, 200) };
         }
-        await new Promise((r) => setTimeout(r, 500));
-        const map = document.querySelector('[data-disk-map]');
-        const mapRect = map.getBoundingClientRect();
-        const tiles = [...document.querySelectorAll('[data-disk-tile]')].map((el) => { const r = el.getBoundingClientRect(); return { l: r.left, t: r.top, rr: r.right, b: r.bottom, w: r.width, h: r.height, name: el.getAttribute('data-disk-tile') }; });
-        let worstOver = 0;
-        let worstTile = null;
-        for (const t of tiles) {
-          const over = Math.max(mapRect.left - t.l, mapRect.top - t.t, t.rr - mapRect.right, t.b - mapRect.bottom, 0);
-          if (over > worstOver) { worstOver = over; worstTile = t; }
-        }
-        const inside = tiles.length > 0 && tiles.every((t) => t.w > 0 && t.h > 0) && worstOver <= 1.5;
-        const bounds = { over: Number(worstOver.toFixed(2)), worstTile, mapW: Number(mapRect.width.toFixed(1)), mapH: Number(mapRect.height.toFixed(1)), tileCount: tiles.length };
-        const rows = document.querySelectorAll('[data-disk-row]').length;
-        const total = document.querySelector('[data-disk-total]')?.innerText ?? '';
-        const crumbs = document.querySelectorAll('[data-disk-crumb]').length;
-        const partial = Boolean(document.querySelector('[data-disk-partial]'));
-        const resultEl = document.querySelector('[data-disk-result]');
-        const resultOverflow = resultEl ? { sw: resultEl.scrollWidth, cw: resultEl.clientWidth } : null;
+        await new Promise((r) => setTimeout(r, 400));
+        const page = document.querySelector('[data-disk-page]');
+        const card = document.querySelector('[data-disk-result]');
+        const list = document.querySelector('[data-disk-list]');
+        const out = {
+          ok: true, bridge, driveCount, sawLive, mapCard: true,
+          choices: ['mode', 'color', 'sort'].map((key) => document.querySelectorAll('[data-disk-view="' + key + '"] [data-disk-view-option]').length),
+          rows: document.querySelectorAll('[data-disk-row]').length,
+          kinds: document.querySelectorAll('[data-disk-row-kind="file"]').length,
+          crumbs: document.querySelectorAll('[data-disk-crumb]').length,
+          total: document.querySelector('[data-disk-total]')?.innerText ?? '',
+          partial: Boolean(document.querySelector('[data-disk-partial]')),
+          pageOverflow: { sw: page.scrollWidth, cw: page.clientWidth },
+          resultOverflow: { sw: card.scrollWidth, cw: card.clientWidth },
+          listOverflow: { sw: list.scrollWidth, cw: list.clientWidth },
+          toolbarOverflow: (() => { const el = document.querySelector('[data-disk-toolbar]'); return el ? { sw: el.scrollWidth, cw: el.clientWidth } : null; })(),
+        };
+        if (!out.choices.every((count, index) => count === [3, 3, 4][index])) return { ok: false, step: 'toolbar', choices: out.choices };
+        out.treemap = bounds(false);
+
+        /* Colour by age has to repaint the same tiles, not redraw different ones. */
+        const beforeStyle = styleAll();
+        pick('color', 'age');
+        await new Promise((r) => setTimeout(r, 350));
+        out.ageRecolored = styleAll() !== beforeStyle;
+        out.ageBounds = bounds(false);
+        pick('color', 'cat');
+        await new Promise((r) => setTimeout(r, 300));
+        out.catBounds = bounds(false);
+        out.catRecolored = styleAll() !== beforeStyle;
+        pick('color', 'index');
+        await new Promise((r) => setTimeout(r, 300));
+
+        pick('mode', 'rings');
+        if (!await wait(() => document.querySelector('[data-disk-map][data-disk-map-mode="rings"] [data-disk-tile]'), 10000)) return { ok: false, step: 'rings', out };
+        await new Promise((r) => setTimeout(r, 300));
+        out.rings = bounds(false);
+        out.ringsText = document.querySelector('[data-disk-map][data-disk-map-mode="rings"] svg text')?.textContent ?? '';
+        out.ringsLegend = document.querySelectorAll('[data-disk-map][data-disk-map-mode="rings"] li').length;
+
+        pick('mode', 'bars');
+        if (!await wait(() => document.querySelector('[data-disk-map][data-disk-map-mode="bars"] [data-disk-tile]'), 10000)) return { ok: false, step: 'bars', out };
+        await new Promise((r) => setTimeout(r, 300));
+        out.bars = bounds(true);
+        const tileNames = () => [...document.querySelectorAll('[data-disk-map] [data-disk-tile]')].map((el) => el.getAttribute('data-disk-tile'));
+        const bySize = tileNames();
+        pick('sort', 'name');
+        await new Promise((r) => setTimeout(r, 350));
+        const names = tileNames();
+        /* Judged with the collator the map itself uses (localeTag in src/renderer/lib/format.js), so the
+           interface language cannot make a correctly ordered list look broken here. */
+        const tag = document.documentElement.lang === 'en' ? 'en-GB' : 'tr-TR';
+        let firstBad = null;
+        for (let i = 1; i < names.length; i++) { if (names[i].localeCompare(names[i - 1], tag) < 0) { firstBad = [names[i - 1], names[i]]; break; } }
+        out.sorted = { count: names.length, asc: !firstBad, firstBad, changed: names.join('|') !== bySize.join('|') };
+        out.barsSorted = bounds(true);
+
+        /* The floor hides small entries from the drawing only; the measured total never moves. */
+        const tilesBefore = document.querySelectorAll('[data-disk-map] [data-disk-tile]').length;
+        const slider = document.querySelector('[data-disk-view-min] input');
+        setValue(slider, 8);
+        await new Promise((r) => setTimeout(r, 400));
+        out.floor = { tiles: document.querySelectorAll('[data-disk-map] [data-disk-tile]').length, before: tilesBefore, label: document.querySelector('[data-disk-view-count]')?.innerText ?? '', total: document.querySelector('[data-disk-total]')?.innerText ?? '' };
+        setValue(slider, 0);
+        await new Promise((r) => setTimeout(r, 350));
+
+        pick('mode', 'treemap');
+        await new Promise((r) => setTimeout(r, 350));
+        const box = document.querySelector('[data-disk-view-showfiles] input');
+        box.click();
+        await new Promise((r) => setTimeout(r, 400));
+        out.filesOff = { tiles: document.querySelectorAll('[data-disk-map] [data-disk-tile]').length, rows: document.querySelectorAll('[data-disk-list] [data-disk-row]').length };
+        box.click();
+        await new Promise((r) => setTimeout(r, 300));
+        out.restored = { tiles: document.querySelectorAll('[data-disk-map] [data-disk-tile]').length, total: document.querySelector('[data-disk-total]')?.innerText ?? '', checked: box.checked };
+        pick('sort', 'size');
+        await new Promise((r) => setTimeout(r, 300));
+        out.finalMode = document.querySelector('[data-disk-map]')?.getAttribute('data-disk-map-mode');
+        out.finalBounds = bounds(false);
         location.hash = '#/hub';
         await new Promise((r) => setTimeout(r, 400));
-        return { ok: true, driveCount, tileCount: tiles.length, inside, bounds, rows, total, crumbs, partial, pageOverflow, resultOverflow };
+        return out;
       })()`);
       assert.ok(result?.ok, `disk haritası arayüzü başarısız: ${JSON.stringify(result)}`);
+      assert.deepEqual(result.bridge, [], `disk köprüsü eksik: ${result.bridge.join(',')}`);
       assert.ok(result.driveCount >= 1, 'sürücü düğmesi yok');
-      assert.ok(result.tileCount >= 1, 'harita karosu çizilmedi');
-      assert.ok(result.inside, `harita karoları kapsayıcının dışına taşmış: ${JSON.stringify(result.bounds)}`);
+      assert.equal(result.sawLive, true, 'harita tarama sırasında dolmadı (akış çalışmıyor)');
       assert.ok(result.rows >= 1, 'en büyük kalemler listesi boş');
       assert.ok(result.total && result.total !== '0 B', `toplam boyut okunamadı: ${result.total}`);
       assert.ok(result.crumbs >= 1, 'klasör yolu kırıntısı yok');
+      assert.equal(result.finalMode, 'treemap', 'görünüm düğmeleri haritayı modlar arasında dolaştırmadı');
+      for (const key of ['treemap', 'ageBounds', 'catBounds', 'rings', 'bars', 'barsSorted', 'finalBounds']) {
+        const box = result[key];
+        assert.ok(box.tiles >= 1, `${key} modunda karo çizilmedi`);
+        assert.equal(box.empty, 0, `${key} modunda ölçüsü olmayan karo var`);
+        assert.ok(box.over <= 1.5, `${key} karoları kapsayıcının dışına taşmış: ${JSON.stringify(box)}`);
+      }
+      assert.ok(result.ringsText.replace(/\s/g, '').length > 0, 'halka merkezin toplamı yok');
+      assert.ok(result.ringsLegend >= 1, 'halka lejantı çizilmedi');
+      assert.ok(result.ageRecolored && result.catRecolored, 'renk modu karoları boyamadı');
+      assert.equal(result.sorted.asc, true, 'ada göre sıralama uygulanmadı: ' + JSON.stringify(result.sorted.firstBad));
+      assert.equal(result.sorted.changed, true, 'ada göre sıralama listeyi yeniden düzenlemedi');
+      assert.ok(result.floor.tiles <= result.floor.before && result.floor.total === result.total, `eşik toplamı bozdu: ${JSON.stringify(result.floor)}`);
+      assert.ok(result.filesOff.tiles >= 1 && result.filesOff.tiles <= result.treemap.tiles, 'dosya gizleme anahtarı haritayı bozdu');
+      assert.equal(result.restored.total, result.total, 'görünüm ayarları ölçülen toplamı değiştirdi');
+      assert.equal(result.restored.checked, true, 'dosya anahtarı geri alınmadı');
       assert.ok(result.pageOverflow.sw <= result.pageOverflow.cw + 1, `disk sayfası yatay taşıyor: ${JSON.stringify(result.pageOverflow)}`);
-      assert.ok(result.resultOverflow && result.resultOverflow.sw <= result.resultOverflow.cw + 1, `disk sonuç kartı taşıyor: ${JSON.stringify(result.resultOverflow)}`);
+      assert.ok(result.resultOverflow.sw <= result.resultOverflow.cw + 1, `disk sonuç kartı taşıyor: ${JSON.stringify(result.resultOverflow)}`);
+      assert.ok(result.listOverflow.sw <= result.listOverflow.cw + 1, `kalem listesi taşıyor: ${JSON.stringify(result.listOverflow)}`);
+      assert.ok(result.toolbarOverflow && result.toolbarOverflow.sw <= result.toolbarOverflow.cw + 1, `görünüm çubuğu taşıyor: ${JSON.stringify(result.toolbarOverflow)}`);
+    });
+
+    /* 1.1.0 (madde 10): the ten analyses on a sandbox whose content is known, the eater list linked to
+       Onar, and the switches that have to survive in the profile. */
+    await check('disk map page: analyses, eaters, snapshots and remembered view', async () => {
+      const uiRoot = path.join(os.tmpdir(), `novus-diskui-${process.pid}`);
+      fs.rmSync(uiRoot, { recursive: true, force: true });
+      const put = (name, size, seed) => {
+        const file = path.join(uiRoot, name);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, Buffer.alloc(size, seed ?? 1));
+      };
+      try {
+        put('media/movie.mp4', 12 * 1024 * 1024, 3);
+        put('media/clip.mp4', 9 * 1024 * 1024, 5);
+        put('media/clip2.mp4', 9 * 1024 * 1024, 5);
+        put('docs/report.pdf', 11 * 1024 * 1024, 7);
+        put('notes.txt', 4096);
+        fs.mkdirSync(path.join(uiRoot, 'junk', 'emptydir'), { recursive: true });
+        const before = {
+          mode: store.get().settings.diskMapMode,
+          color: store.get().settings.diskColorBy,
+          sort: store.get().settings.diskSortBy,
+          budget: store.get().settings.diskBudgetMs,
+          files: store.get().settings.diskShowFiles,
+          snaps: store.get().diskSnapshots,
+        };
+        try {
+          const result = await probe(`(async () => {
+            const wait = async (fn, ms = 25000) => {
+              const deadline = Date.now() + ms;
+              while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 120)); }
+              return false;
+            };
+            const runCard = async (id, ms) => {
+              const btn = () => document.querySelector('[data-disk-run="' + id + '"]');
+              if (!btn()) return { found: false };
+              /* A sandbox read finishes in tens of milliseconds, so polling every 120 ms can miss the
+                 whole busy window. The observer records the attribute change the moment it happens. */
+              const busy = new Promise((resolve) => {
+                const host = document.querySelector('[data-disk-analysis="' + id + '"]');
+                if (!host) return resolve(false);
+                const obs = new MutationObserver(() => { if (btn()?.disabled) { obs.disconnect(); resolve(true); } });
+                obs.observe(host, { attributes: true, attributeFilter: ['disabled'], subtree: true, childList: true, characterData: true });
+                setTimeout(() => { obs.disconnect(); resolve(false); }, ms);
+              });
+              btn().click();
+              const started = await busy;
+              const done = await wait(() => !btn().disabled, ms);
+              const card = document.querySelector('[data-disk-analysis="' + id + '"]');
+              return {
+                found: true, started, done,
+                error: card?.querySelector('[data-disk-analysis-error]')?.innerText ?? '',
+                rows: card?.querySelectorAll('[data-disk-find-row], [data-disk-type], [data-disk-dup]').length ?? 0,
+                badge: card?.querySelector('[data-disk-wasted], [data-disk-empty-count], [data-disk-recent-count]')?.innerText ?? '',
+                overflow: card ? { sw: card.scrollWidth, cw: card.clientWidth } : null,
+              };
+            };
+            location.hash = '#/disk?path=' + encodeURIComponent(${JSON.stringify(uiRoot)});
+            if (!await wait(() => document.querySelector('[data-disk-page]'), 15000)) return { ok: false, step: 'mount' };
+            /* The deep link must start the walk on its own, without a drive click. */
+            if (!await wait(() => document.querySelector('[data-disk-result][data-disk-busy="0"]') && document.querySelector('[data-disk-list] [data-disk-row]'), 30000)) {
+              return { ok: false, step: 'deeplink', text: (document.querySelector('[data-disk-page]')?.innerText ?? '').slice(0, 200) };
+            }
+            const crumbs = document.querySelectorAll('[data-disk-crumb]').length;
+            const tiles = document.querySelectorAll('[data-disk-tile]').length;
+            const types = await runCard('types', 30000);
+            /* Opening a bucket names the files behind it. */
+            const chip = document.querySelector('[data-disk-type="video"]');
+            chip?.click();
+            const opened = await wait(() => document.querySelector('[data-disk-type-examples="video"]'), 4000);
+            const examples = document.querySelectorAll('[data-disk-type-examples="video"] li').length;
+            const largest = await runCard('largest', 30000);
+            const dupes = await runCard('duplicates', 40000);
+            const empties = await runCard('empty', 30000);
+            const recent = await runCard('recent', 30000);
+            const eaters = await wait(() => document.querySelectorAll('[data-disk-eater]').length >= 10, 40000);
+            const eaterRows = [...document.querySelectorAll('[data-disk-eater]')].map((el) => el.getAttribute('data-disk-eater-state'));
+            const measured = document.querySelectorAll('[data-disk-eater-state="ok"], [data-disk-eater-state="partial"]').length;
+            const users = document.querySelector('[data-disk-users-run]');
+            users?.click();
+            const userRows = await wait(() => document.querySelectorAll('[data-disk-user]').length >= 1, 30000);
+            const snapshots = Boolean(document.querySelector('[data-disk-diff-clear]'));
+            document.querySelector('[data-disk-diff-run]')?.click();
+            const diffDone = await wait(() => document.querySelector('[data-disk-diff-row]') || (document.querySelector('[data-disk-diff]')?.innerText ?? '').length > 24, 20000);
+            const exportOn = ['csv', 'json'].every((kind) => document.querySelector('[data-disk-export-' + kind + ']')?.disabled === false);
+            /* The view switches are stored, not just painted. */
+            document.querySelector('[data-disk-view="mode"] [data-disk-view-option="bars"]')?.click();
+            const budgetSel = document.querySelector('[data-disk-view-budget] select');
+            Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set.call(budgetSel, '4000');
+            budgetSel.dispatchEvent(new Event('change', { bubbles: true }));
+            await new Promise((r) => setTimeout(r, 700));
+            const repairLinks = document.querySelectorAll('[data-disk-eater-repair]').length;
+            const cards = [...document.querySelectorAll('[data-disk-analysis]')].map((el) => el.getAttribute('data-disk-analysis'));
+            const page = document.querySelector('[data-disk-page]');
+            const out = {
+              ok: true, crumbs, tiles, types, largest, dupes, empties, recent, examples,
+              opened, eaters, eaterRows, measured, userRows, snapshots, diffDone, exportOn, repairLinks, cards,
+              bars: document.querySelector('[data-disk-map]')?.getAttribute('data-disk-map-mode'),
+              pageOverflow: { sw: page.scrollWidth, cw: page.clientWidth },
+              nav: false,
+            };
+            document.querySelector('[data-disk-eater-repair]')?.click();
+            await new Promise((r) => setTimeout(r, 500));
+            out.nav = location.hash.indexOf('repair') >= 0;
+            location.hash = '#/hub';
+            await new Promise((r) => setTimeout(r, 300));
+            return out;
+          })()`);
+          assert.ok(result?.ok, `disk analizleri başarısız: ${JSON.stringify(result)}`);
+          assert.ok(result.crumbs >= 1, 'kırıntı çizilmedi');
+          assert.ok(result.tiles >= 1, 'harita karoları boş');
+          assert.deepEqual(result.cards, ['types', 'largest', 'duplicates', 'empty', 'recent'], 'analiz kartları eksik');
+          for (const [name, card] of [['types', result.types], ['largest', result.largest], ['duplicates', result.dupes], ['empty', result.empties], ['recent', result.recent]]) {
+            assert.equal(card.found, true, `${name} kartı yok`);
+            assert.equal(card.started, true, `${name} kartı çalışmaya başlamadı`);
+            assert.equal(card.done, true, `${name} kartı bitmedi`);
+            assert.equal(card.error, '', `${name} kartı hata verdi`);
+            assert.ok(card.overflow && card.overflow.sw <= card.overflow.cw + 1, `${name} kartı taşıyor`);
+          }
+          assert.ok(result.types.rows >= 2, `tür dağılımı tek kalem döndü: ${result.types.rows}`);
+          assert.equal(result.opened, true, 'tür kovası örneklerini açmadı');
+          assert.ok(result.examples >= 1, 'örnek dosyalar listelenmedi');
+          assert.ok(result.largest.rows >= 2, `en büyük dosyalar bulunamadı: ${result.largest.rows}`);
+          assert.ok(result.dupes.rows >= 1, 'bilinen kopya çifti bulunamadı');
+          assert.ok(result.dupes.badge.length > 0, 'kopya kartında kayıp alan rozeti yok');
+          assert.ok(result.empties.rows >= 1, 'bilinen boş klasör bulunamadı');
+          assert.ok(result.recent.rows >= 1, 'son yazılanlar boş');
+          assert.equal(result.eaters, true, 'sistem yiyenler listesi gelmedi');
+          assert.ok(result.eaterRows.length >= 8, `yiyen satırı eksik: ${result.eaterRows.length}`);
+          assert.ok(result.eaterRows.every((state) => ['ok', 'partial', 'locked', 'missing', 'skipped'].includes(state)), 'geçersiz yiyen durumu');
+          assert.equal(result.eaterRows.filter((state) => state === 'skipped').length, 0, 'bütçe dolmadan satır atlandı');
+          assert.ok(result.measured >= 1, 'hiçbir yiyen ölçülmedi');
+          assert.ok(result.repairLinks >= 1, 'yiyen satırı Onar\'a bağlanmıyor');
+          assert.equal(result.nav, true, 'Onar bağlantısı çalışmıyor');
+          assert.equal(result.userRows, true, 'kullanıcı toplamları gelmedi');
+          assert.equal(result.diffDone, true, 'anlık görüntü farkı kartı bir durum göstermedi');
+          assert.equal(result.exportOn, true, 'dışa aktarma düğmeleri pasif');
+          assert.equal(result.snapshots, true, 'tarama geçmişi kaydedilmedi');
+          assert.equal(result.bars, 'bars', 'görünüm düğmesi haritayı çevirmedi');
+          assert.equal(store.get().settings.diskMapMode, 'bars', 'görünüm tercihi profile yazılmadı');
+          assert.equal(store.get().settings.diskBudgetMs, 4000, 'bütçe tercihi profile yazılmadı');
+          assert.ok(result.pageOverflow.sw <= result.pageOverflow.cw + 1, `disk sayfası yatay taşıyor: ${JSON.stringify(result.pageOverflow)}`);
+        } finally {
+          store.update((doc) => {
+            doc.settings.diskMapMode = before.mode;
+            doc.settings.diskColorBy = before.color;
+            doc.settings.diskSortBy = before.sort;
+            doc.settings.diskBudgetMs = before.budget;
+            doc.settings.diskShowFiles = before.files;
+            doc.diskSnapshots = Array.isArray(before.snaps) ? before.snaps : [];
+          });
+        }
+      } finally {
+        fs.rmSync(uiRoot, { recursive: true, force: true });
+      }
     });
   }
 

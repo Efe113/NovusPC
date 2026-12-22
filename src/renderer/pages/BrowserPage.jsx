@@ -13,7 +13,7 @@ import { Badge } from '../components/ui/badge';
 import { Icon } from '../components/icons';
 import { Select } from '../components/ui/select';
 import { EmptyState } from '../components/ui/misc';
-import { Tooltip } from '../components/ui/controls';
+import { Slider, Tooltip } from '../components/ui/controls';
 import { TAB_LAYOUTS, TabDetachZone, TabRail, TabStrip, TabSwitcher, isTabLayout, layoutHint, layoutName } from '../components/browser/TabStrip';
 
 /**
@@ -38,11 +38,25 @@ export default function BrowserPage() {
   const [address, setAddress] = useState('');
   const [sendTo, setSendTo] = useState('default');
   const [menu, setMenu] = useState(null);
+  /*
+   * Ses yükseltici (1.1.0): the levels live in main, because that is where the tab is. Only the value
+   * currently under the finger is kept here, so a drag never waits for a round trip.
+   */
+  const [boost, setBoost] = useState(null);
+  const [draftGain, setDraftGain] = useState(null);
+  const boostTimer = useRef(null);
   /* Id of the tab currently being dragged, which is what opens the tear-off drop zone. */
   const [dragTab, setDragTab] = useState(null);
   const hostRef = useRef(null);
   const lastBounds = useRef('');
   const editingRef = useRef(false);
+  /*
+   * Is the text in the bar the user's, or a mirror of the tab that happens to be visible?
+   * The bar follows the active tab, and that mirror used to be read back as the address of a *new*
+   * tab — so pressing "+" reopened the page you were already looking at (or the home page) instead of
+   * the address the new tab was assigned. Anything typed lands here until it is submitted.
+   */
+  const typedRef = useRef(false);
   // While a popup is open the shell hides the native view, so this area is empty:
   // say so, but only after a beat so a quick click never flashes a notice.
   const overlays = useOverlayCount();
@@ -50,6 +64,76 @@ export default function BrowserPage() {
   const layout = isTabLayout(settings.tabLayout) ? settings.tabLayout : 'pills';
   const tabs = snapshot.tabs ?? [];
   const active = tabs.find((tab) => tab.id === snapshot.activeId);
+
+  const readBoost = useCallback(() => {
+    api.audio.status().then(setBoost).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    readBoost();
+    return () => {
+      if (boostTimer.current) clearTimeout(boostTimer.current);
+    };
+  }, [readBoost]);
+
+  /* A tab that has just appeared or taken focus may only now have handed its document to main. */
+  useEffect(readBoost, [snapshot.activeId, tabs.length, readBoost]);
+
+  const boostRows = boost?.tabs ?? [];
+  const boostRow = boostRows.find((entry) => entry.id === active?.id) ?? null;
+  /* The tab's own knob, or a neutral one while main has not answered yet. */
+  const shownGain = draftGain && draftGain.id === active?.id ? draftGain.value : boostRow?.gain ?? 100;
+  const boostLive = Boolean(boost?.enabled) && Number(boost?.master ?? 100) !== 100;
+  /*
+   * One word for what the page itself reported, so the knob can say "working" without a sentence —
+   * `gesture` and `tainted` are the two cases where Chromium refuses the graph, and the hint text carries
+   * the remedy instead of a silent, dead slider.
+   */
+  const boostState = boost?.enabled === false
+    ? 'off'
+    : boostRow?.reason === 'gesture-needed' || boostRow?.reason === 'no-audio-context' || boostRow?.reason === 'graph-refused'
+      ? 'gesture'
+      : boostRow?.reason === 'cross-origin-media'
+        ? 'tainted'
+        : boostRow?.engaged
+          ? 'live'
+          : shownGain !== 100 || boostLive
+            ? 'pending'
+            : 'idle';
+
+  /**
+   * Moving the knob repaints instantly and reaches the page 140 ms later: a slider fires dozens of
+   * events a second, and each one would otherwise inject a script into the tab.
+   */
+  const pushGain = (value) => {
+    const id = active?.id;
+    if (id == null) return;
+    setDraftGain({ id, value });
+    if (boostTimer.current) clearTimeout(boostTimer.current);
+    boostTimer.current = setTimeout(async () => {
+      boostTimer.current = null;
+      const res = await api.audio.setTab(id, value).catch(() => null);
+      if (res?.error) toast.error(res.error);
+      else if (res) setBoost(res);
+      setDraftGain(null);
+    }, 140);
+  };
+
+  const resetGain = async () => {
+    const id = active?.id;
+    if (id == null) return;
+    if (boostTimer.current) {
+      clearTimeout(boostTimer.current);
+      boostTimer.current = null;
+    }
+    setDraftGain(null);
+    const res = await api.audio.resetTab(id).catch(() => null);
+    if (res?.error) toast.error(res.error);
+    else if (res) {
+      setBoost(res);
+      toast.success(t('brw.boostResetToast', { percent: 100 }));
+    }
+  };
 
   const pushBounds = useCallback(() => {
     const node = hostRef.current;
@@ -67,7 +151,7 @@ export default function BrowserPage() {
     if (!next) return;
     setSnapshot(next);
     const current = next.tabs.find((tab) => tab.id === next.activeId);
-    if (current && !editingRef.current) setAddress(current.url === 'about:blank' ? '' : current.url);
+    if (current && !editingRef.current && !typedRef.current) setAddress(current.url === 'about:blank' ? '' : current.url);
   }, []);
 
   useEffect(() => {
@@ -75,7 +159,7 @@ export default function BrowserPage() {
     const off = api.tabs.onChanged((next) => {
       setSnapshot(next);
       const current = next?.tabs?.find((tab) => tab.id === next.activeId);
-      if (current && !editingRef.current) setAddress(current.url === 'about:blank' ? '' : current.url);
+      if (current && !editingRef.current && !typedRef.current) setAddress(current.url === 'about:blank' ? '' : current.url);
     });
     const offError = api.tabs.onError(({ message }) => toast.error(t('brw.errorToast', { message })));
     // Attaching/detaching the native view belongs to AppShell: it also has to happen
@@ -138,9 +222,18 @@ export default function BrowserPage() {
 
   const act = async (action) => {
     switch (action) {
-      case 'new':
-        await api.tabs.create(address.trim() || settings.tabHome || 'about:blank');
+      case 'new': {
+        /*
+         * Bug fix (1.1.0): a new tab opens on the address assigned to it — the text the user typed
+         * and has not submitted yet, otherwise the configured home page. It never inherits what the
+         * visible tab is showing, which is what made every "+" reopen the first/default URL.
+         */
+        const assigned = typedRef.current ? address.trim() : '';
+        typedRef.current = false;
+        await api.tabs.create(assigned || settings.tabHome || 'about:blank', { activate: true });
+        setAddress('');
         break;
+      }
       case 'back': await api.tabs.back(); break;
       case 'forward': await api.tabs.forward(); break;
       case 'reload': await api.tabs.reload(); break;
@@ -150,7 +243,8 @@ export default function BrowserPage() {
       case 'go': {
         const text = address.trim();
         if (!text) return;
-        if (!snapshot.activeId) await api.tabs.create(text);
+        typedRef.current = false;
+        if (!snapshot.activeId) await api.tabs.create(text, { activate: true });
         else await api.tabs.navigate(text);
         break;
       }
@@ -159,6 +253,12 @@ export default function BrowserPage() {
     }
     setTimeout(refresh, 120);
   };
+
+  /** Switching (or opening a tab through the strip) hands the bar to that tab's own address. */
+  const selectTab = useCallback((id) => {
+    typedRef.current = false;
+    api.tabs.activate(id);
+  }, []);
 
   const moveTab = useCallback((fromId, toId) => {
     const ids = tabs.map((tab) => tab.id);
@@ -268,7 +368,7 @@ export default function BrowserPage() {
     layout,
     tabs,
     activeId: snapshot.activeId,
-    onSelect: (id) => api.tabs.activate(id),
+    onSelect: selectTab,
     onClose: (id) => api.tabs.close(id),
     onNew: () => act('new'),
     onCycle: cycle,
@@ -298,14 +398,16 @@ export default function BrowserPage() {
       ))}
       <Input
         value={address}
-        onChange={(event) => setAddress(event.target.value)}
+        onChange={(event) => { typedRef.current = true; setAddress(event.target.value); }}
         onFocus={() => { editingRef.current = true; }}
         onBlur={() => { editingRef.current = false; }}
         onKeyDown={(event) => {
           if (event.key === 'Enter') act('go');
           if (event.key === 'Escape') {
+            /* Escape discards the typed text: the bar goes back to the tab that is actually open. */
+            typedRef.current = false;
             event.currentTarget.blur();
-            event.currentTarget.select();
+            refresh();
           }
         }}
         placeholder={t('brw.addressPlaceholder')}
@@ -321,6 +423,47 @@ export default function BrowserPage() {
           +
         </Button>
       </div>
+      {/*
+        Ses yükseltici (1.1.0): the per-tab knob, next to the zoom pair. It lives in the chrome rather than
+        in a popover on purpose — the native page paints above every DOM element, so only AppShell may
+        detach it, and an overlay here would need the whole popup dance for one slider.
+      */}
+      {active ? (
+        <div
+          className="flex shrink-0 items-center gap-1.5 rounded-lg px-1.5 py-1 ring-1 ring-border/50"
+          data-audio-boost={active.id}
+          data-audio-gain={shownGain}
+          data-audio-factor={boostRow?.factor ?? 100}
+          data-audio-state={boostState}
+          title={t('brw.boostHint', { factor: boostRow?.factor ?? 100 })}
+        >
+          <Icon name={iconFor(boostState, shownGain)} size={14} className={cn('text-muted-foreground', boostState === 'live' && 'text-foreground')} />
+          <Slider
+            min={0}
+            max={Number(boost?.tabMax) || 400}
+            step={5}
+            value={shownGain}
+            onValueChange={pushGain}
+            aria-label={t('brw.boostAria')}
+            data-audio-slider
+            className="w-20"
+          />
+          <span className="w-9 shrink-0 text-right font-mono text-[11px] tabular-nums text-muted-foreground" data-audio-value>
+            {shownGain}%
+          </span>
+          {shownGain !== 100 ? (
+            <button
+              type="button"
+              onClick={resetGain}
+              aria-label={t('brw.boostReset')}
+              data-audio-reset
+              className="grid size-4 place-items-center rounded text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <Icon name="rotate-ccw" size={12} />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 
@@ -491,6 +634,14 @@ export default function BrowserPage() {
       {detachZone}
     </div>
   );
+}
+
+/** The knob's glyph: muted when off, raised when the page is being driven, plain otherwise. */
+function iconFor(state, gain) {
+  if (state === 'off') return 'volume-off';
+  if (state === 'live') return 'volume';
+  if (state === 'gesture' || state === 'tainted') return 'volume-1';
+  return gain > 100 ? 'volume' : 'volume-1';
 }
 
 function FooterHint({ active, layout }) {

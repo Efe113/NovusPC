@@ -97,6 +97,34 @@ export function Meter({ value, label, tone = 'brand', className }) {
   );
 }
 
+/* Slider ------------------------------------------------------------------ */
+
+/**
+ * Range control for the Design Studio (1.1.0).
+ *
+ * A native `<input type="range">` rather than another Radix primitive: it is keyboard, pointer and
+ * screen-reader complete on its own, and the filled track is painted from one custom property. The
+ * API matches the rest of this file — a single value and one change handler.
+ */
+export function Slider({ min = 0, max = 100, step = 1, value, onValueChange, className, ...props }) {
+  const span = Number(max) - Number(min) || 1;
+  const filled = Math.min(100, Math.max(0, ((Number(value) - Number(min)) / span) * 100));
+  return (
+    <input
+      type="range"
+      data-slot="slider"
+      min={min}
+      max={max}
+      step={step}
+      value={value}
+      onChange={(event) => onValueChange?.(Number(event.target.value))}
+      style={{ '--slider-pct': `${filled}%` }}
+      className={cn('w-full', className)}
+      {...props}
+    />
+  );
+}
+
 /* Tooltip ----------------------------------------------------------------- */
 
 export function TooltipProvider({ children, delay = 260 }) {

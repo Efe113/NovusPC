@@ -10,7 +10,8 @@
  * Anything unknown degrades to a deterministic monogram instead of a blank box.
  */
 
-import { BRAND_LOGOS, ENGINE_BRANDS, brandForHost } from './logos';
+import { BRAND_LOGOS, brandForHost } from './logos';
+import { ENGINE_LOGOS } from './engine-logos';
 import { NOVUS_ICONS } from './novus-set';
 import { BrowserLogo, ChromeMark, EdgeMark, IEMark, Monogram, NovusMark, StreamMark } from './brand';
 import { cn } from '../../lib/cn';
@@ -60,9 +61,29 @@ export function SiteLogo({ url, title, host, size = 20, className, rounded }) {
   return <Monogram text={title || url} seed={url ?? title} size={size} className={className} rounded={rounded} />;
 }
 
-/** Search engine logo: brand tile when we have one, letter tile otherwise. */
+/**
+ * Search engine logo: the engine's own brand file under `assets/engines/`, then the brand of whatever
+ * host a hand added engine points at, and only then the deterministic letter tile.
+ */
 export function EngineLogo({ engine, size = 18, className }) {
-  const slug = ENGINE_BRANDS[engine?.id];
+  const src = engine?.id ? ENGINE_LOGOS[String(engine.id).toLowerCase()] : null;
+  if (src) {
+    const label = engine?.name ?? engine?.id;
+    return (
+      <img
+        src={src}
+        alt={label}
+        title={label}
+        width={size}
+        height={size}
+        draggable={false}
+        data-engine-logo={engine.id}
+        className={cn('shrink-0 select-none', className)}
+        style={{ width: size, height: size }}
+      />
+    );
+  }
+  const slug = brandForHost(hostname(engine?.template));
   if (slug) return <BrandLogo slug={slug} size={size} className={className} />;
   return <Monogram text={engine?.name ?? engine?.id} seed={engine?.id} size={size} className={className} />;
 }

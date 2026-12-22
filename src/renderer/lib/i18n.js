@@ -81,6 +81,14 @@ export function tNow(key, vars) {
 }
 
 /**
+ * The language itself, for copy that is not a dictionary entry — a catalog row whose English name
+ * is derived from data instead of written out (the icon pack's glyph names, 1.1.0).
+ */
+export function useLang() {
+  return useSyncExternalStore(subscribe, getLang, getLang);
+}
+
+/**
  * Copy for one `PAGES` entry. The literal carried in nav.js is the fallback, so the route
  * table stays readable on its own and a dictionary slip cannot blank out the sidebar.
  */

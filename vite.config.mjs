@@ -21,6 +21,9 @@ export default defineConfig({
     alias: {
       '@': path.join(ROOT, 'src', 'renderer'),
       '@main': path.join(ROOT, 'src', 'main'),
+      // Search-engine brand marks live with the other product art, and the app loads them as
+      // ordinary asset URLs (see src/renderer/components/icons/engine-logos.js).
+      '@assets': path.join(ROOT, 'assets'),
       // The copy dictionaries are shared with the CommonJS main process (0.9.0 i18n),
       // which `require`s the very same files.
       '@shared': path.join(ROOT, 'src', 'shared'),
@@ -33,6 +36,18 @@ export default defineConfig({
     modulePreload: false,
     cssMinify: true,
     reportCompressedSize: false,
+    /**
+     * Search-engine brand tiles stay real files. Inlined they would add ~45 kB of percent-encoded
+     * text to novus.js, and a user could no longer swap `assets/engines/google.svg` for the logo
+     * Google publishes and see it in the app. Written out, the app serves that very file over
+     * app:// (src/main/protocol.js), and `img-src app://*` in the CSP already allows it.
+     * Everything else keeps Vite's default size rule.
+     */
+    assetsInlineLimit: (file, content) => {
+      if (/[/\\]engines[/\\][^/\\]+\.svg$/.test(String(file ?? ''))) return false;
+      const size = typeof content?.byteLength === 'number' ? content.byteLength : Buffer.byteLength(String(content ?? ''));
+      return size < 4096;
+    },
     rollupOptions: {
       output: {
         // One JS + one CSS file keeps the app:// handler trivial and cold start fast.

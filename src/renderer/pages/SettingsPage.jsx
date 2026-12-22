@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { toast } from 'sonner';
 import { api } from '../lib/api';
@@ -10,10 +10,11 @@ import { Button } from '../components/ui/button';
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { Field, Input } from '../components/ui/input';
-import { Switch } from '../components/ui/controls';
+import { Switch, Slider, Tooltip } from '../components/ui/controls';
+import { applyDesign, DESIGN_GROUPS, DESIGN_TOKENS, DESIGN_COUNT } from '../lib/design';
 import { Select, useOpenModes } from '../components/ui/select';
 import { Dialog, DialogBody, DialogContent } from '../components/ui/dialog';
-import { Icon } from '../components/icons';
+import { EngineLogo, Icon } from '../components/icons';
 import { BrowserLogo } from '../components/icons/brand';
 import { EmptyState, Kbd } from '../components/ui/misc';
 import { LayoutPreview, TAB_LAYOUTS, layoutName } from '../components/browser/TabStrip';
@@ -187,6 +188,12 @@ export default function SettingsPage() {
 
       <TabLayoutCard value={settings.tabLayout ?? 'pills'} onPick={(value) => save({ tabLayout: value }, t('shell.tabLayout', { name: layoutName(value) }))} />
 
+      <DesignStudioCard />
+
+      <AdBlockCard />
+
+      <AudioCard />
+
       <ShortcutsCard />
 
       <TrayCard />
@@ -239,6 +246,713 @@ export default function SettingsPage() {
 
 const INPUT_CLASS =
   'flex h-9 w-full min-w-0 rounded-lg border border-input bg-muted/40 px-3 text-sm outline-none transition-colors placeholder:text-muted-foreground/70 focus-visible:border-primary/60 focus-visible:ring-[3px] focus-visible:ring-ring/35';
+
+/*
+ * Tasarım Stüdyosu (1.1.0).
+ *
+ * Eighty UI tokens, generated from `src/shared/design-tokens.json` — the same table the main process
+ * validates against and `lib/design.js` paints from, so a knob that does nothing cannot appear here.
+ * Editing is optimistic: the control moves, `applyDesign` repaints <html> in the same frame, and the
+ * persisted write lands a moment later. Every token that left its default can be dropped back on its
+ * own, and the whole studio can be cleared at once.
+ */
+function DesignStudioCard() {
+  const t = useT();
+  const { settings, setSettings } = useNovus();
+  const lang = settings.lang === 'en' ? 'en' : 'tr';
+  const [draft, setDraft] = useState(null);
+  const [group, setGroup] = useState('color');
+  const [query, setQuery] = useState('');
+  const design = draft ?? settings.design ?? {};
+
+  /* The server snapshot is the truth; as soon as it answers, stop overriding it with the draft. */
+  useEffect(() => { setDraft(null); }, [settings.design]);
+
+  const commit = (next) => {
+    setDraft(next);
+    applyDesign(next);
+    setSettings({ design: next });
+  };
+
+  const valueOf = (token) => (design[token.id] === undefined ? token.v : design[token.id]);
+  const isDefault = (token) => valueOf(token) === token.v;
+  const pick = (id, value) => commit({ ...design, [id]: value });
+
+  const changed = DESIGN_TOKENS.filter((token) => !isDefault(token)).length;
+  const q = query.trim().toLocaleLowerCase('tr');
+  const visible = DESIGN_TOKENS.filter((token) => {
+    if (!q) return token.g === group;
+    return `${token[lang] ?? token.id} ${token.hint?.[lang] ?? ''}`.toLocaleLowerCase('tr').includes(q);
+  });
+
+  const resetAll = () => {
+    const back = {};
+    for (const token of DESIGN_TOKENS) back[token.id] = token.v;
+    commit(back);
+    toast.success(t('set.designResetAllDone'));
+  };
+
+  /** Human-readable mirror of what the token currently means, so the row explains itself. */
+  const readout = (token) => {
+    const value = valueOf(token);
+    if (token.k === 'bool') return value ? t('set.designYes') : t('set.designNo');
+    if (token.k === 'select') {
+      const option = (token.options ?? []).find((item) => item.v === value);
+      return option ? option[lang] : String(value);
+    }
+    if (token.k === 'range') return token.raw ? `${value}%` : `${value}${token.u ?? ''}`;
+    return String(value) || t('set.designFollow');
+  };
+
+  const control = (token) => {
+    const value = valueOf(token);
+    /* Every control carries its token id, so the self test can drive and read a row without ever
+       matching on copy — these labels are translated twice and re-worded at will. */
+    if (token.k === 'bool') {
+      return <Switch checked={Boolean(value)} data-design-switch={token.id} onCheckedChange={(next) => pick(token.id, next)} />;
+    }
+    if (token.k === 'range') {
+      return (
+        <Slider
+          min={token.min}
+          max={token.max}
+          step={token.step}
+          value={Number(value)}
+          data-design-range={token.id}
+          onValueChange={(next) => pick(token.id, next)}
+          aria-label={token[lang]}
+        />
+      );
+    }
+    if (token.k === 'select') {
+      return (
+        <div className="flex flex-wrap gap-1">
+          {token.options.map((option) => (
+            <button
+              key={option.v}
+              type="button"
+              onClick={() => pick(token.id, option.v)}
+              data-design-pick={`${token.id}:${option.v}`}
+              className={cn(
+                'rounded-md px-2 py-1 text-[11.5px] ring-1 transition-colors',
+                value === option.v
+                  ? 'bg-primary/15 text-primary ring-primary/40'
+                  : 'bg-muted/40 text-muted-foreground ring-border/50 hover:text-foreground hover:ring-border',
+              )}
+            >
+              {option[lang]}
+            </button>
+          ))}
+        </div>
+      );
+    }
+    if (token.k === 'color') {
+      const hex = /^#[0-9a-f]{6}$/i.test(String(value)) ? String(value) : '#8b8b8b';
+      return (
+        <div className="flex items-center gap-2">
+          <input
+            type="color"
+            value={hex}
+            onChange={(event) => pick(token.id, event.target.value)}
+            aria-label={token[lang]}
+            data-design-color={token.id}
+            className="size-8 shrink-0 cursor-pointer rounded-md border border-input bg-transparent p-0.5"
+          />
+          <input
+            className={cn(INPUT_CLASS, 'h-8 flex-1 font-mono text-[11.5px]')}
+            value={value}
+            placeholder={t('set.designFollow')}
+            onChange={(event) => pick(token.id, event.target.value)}
+            data-design-input={token.id}
+          />
+        </div>
+      );
+    }
+    return (
+      <input
+        className={cn(INPUT_CLASS, 'h-8 text-[12.5px]')}
+        value={value}
+        placeholder={token.hint ? token.hint[lang] : ''}
+        onChange={(event) => pick(token.id, event.target.value)}
+        data-design-input={token.id}
+        aria-label={token[lang]}
+      />
+    );
+  };
+
+  return (
+    <Card data-design-card>
+      <CardHeader>
+        <span className="grid size-8 place-items-center rounded-lg bg-muted/50 ring-1 ring-border/60">
+          <Icon name="palette" size={15} />
+        </span>
+        <div>
+          <CardTitle>{t('set.designTitle')}</CardTitle>
+          <CardDescription>{t('set.designDesc', { count: DESIGN_COUNT })}</CardDescription>
+        </div>
+        <CardAction>
+          <Badge variant={changed ? 'info' : 'muted'}>{t('set.designChanged', { count: changed })}</Badge>
+          <Button size="sm" variant="surface" onClick={resetAll} disabled={!changed} data-design-reset>
+            <Icon name="rotate-ccw" size={14} />
+            {t('set.designResetAll')}
+          </Button>
+        </CardAction>
+      </CardHeader>
+      <CardContent className="grid gap-3">
+        <div className="flex flex-wrap items-center gap-1">
+          {DESIGN_GROUPS.map((item) => {
+            const size = DESIGN_TOKENS.filter((token) => token.g === item.id).length;
+            const on = !q && group === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => { setQuery(''); setGroup(item.id); }}
+                data-design-group={item.id}
+                className={cn(
+                  'flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12px] ring-1 transition-colors',
+                  on
+                    ? 'bg-primary/15 text-primary ring-primary/40'
+                    : 'bg-muted/30 text-muted-foreground ring-border/50 hover:text-foreground hover:ring-border',
+                )}
+              >
+                {item[lang]}
+                <span className="font-mono text-[10.5px] opacity-70">{size}</span>
+              </button>
+            );
+          })}
+          <div className="ml-auto flex min-w-[180px] items-center gap-2">
+            <Icon name="search" size={14} className="text-muted-foreground" />
+            <input
+              className={cn(INPUT_CLASS, 'h-8 text-[12.5px]')}
+              value={query}
+              placeholder={t('set.designSearch')}
+              onChange={(event) => setQuery(event.target.value)}
+              data-design-search
+            />
+          </div>
+        </div>
+
+        {visible.length ? (
+          <div className="grid gap-2 md:grid-cols-2">
+            {visible.map((token) => {
+              const dirty = !isDefault(token);
+              return (
+                <div
+                  key={token.id}
+                  data-design={token.id}
+                  className={cn(
+                    'grid gap-2 rounded-lg p-2.5 ring-1 transition-colors',
+                    dirty ? 'bg-primary/5 ring-primary/25' : 'bg-muted/25 ring-border/45',
+                  )}
+                >
+                  <div className="flex items-baseline gap-2">
+                    <span className="min-w-0 text-[12.5px] font-medium">{token[lang]}</span>
+                    <span className="ml-auto shrink-0 font-mono text-[11px] text-muted-foreground">{readout(token)}</span>
+                    {dirty ? (
+                      <Tooltip content={t('set.designReset')}>
+                        <button
+                          type="button"
+                          onClick={() => pick(token.id, token.v)}
+                          aria-label={t('set.designReset')}
+                          className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+                        >
+                          <Icon name="undo" size={13} />
+                        </button>
+                      </Tooltip>
+                    ) : null}
+                  </div>
+                  {token.hint ? <p className="text-[11px] leading-4 text-muted-foreground/80">{token.hint[lang]}</p> : null}
+                  {control(token)}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="rounded-lg bg-muted/25 px-3 py-4 text-center text-[12.5px] text-muted-foreground ring-1 ring-border/45">
+            {t('set.designEmpty')}
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+/*
+ * Yerleşik reklam engelleyici (1.1.0).
+ *
+ * `src/main/adblock.js` compiles the shipped ABP rule set — plus anything the user imports — and
+ * cancels the matching requests on the session every embedded tab shares. This card is the whole
+ * surface: the master switch, the counter that proves it is alive, the most-blocked hosts, personal
+ * rules, imported lists, and a dry run that answers "would this be blocked?" without the network.
+ *
+ * The two counters are polled rather than pushed. A blocked pixel must never cost an IPC round trip
+ * in main, so the tally is kept in memory there and read back a few seconds later here.
+ */
+function AdBlockCard() {
+  const t = useT();
+  const { data } = useNovus();
+  const [status, setStatus] = useState(data?.adBlock ?? null);
+  const [top, setTop] = useState([]);
+  const [draft, setDraft] = useState('');
+  const [probe, setProbe] = useState('');
+  const [verdict, setVerdict] = useState('');
+
+  const readCounts = () => {
+    api.adblock.status().then(setStatus).catch(() => {});
+    api.adblock.top().then((value) => setTop(Array.isArray(value) ? value : [])).catch(() => {});
+  };
+
+  useEffect(readCounts, []);
+  /* Yalnızca sayılar kendiliğinden değişir; kural tabloları bu kartta bir şeye dokunulmadıkça aynı kalır. */
+  useEffect(() => {
+    const every = setInterval(readCounts, 4000);
+    return () => clearInterval(every);
+  }, []);
+
+  /** Her eylem aynı kaptan geçer: main reddetmeyi `{ error }` ile bildirir, gerisi bu karta kalmıştır. */
+  const run = async (action, note) => {
+    try {
+      const res = await action();
+      if (res?.error) {
+        toast.error(res.error);
+        return null;
+      }
+      if (res && 'enabled' in res) setStatus(res);
+      if (note) toast.success(note);
+      return res;
+    } catch {
+      toast.error(t('set.adFailed'));
+      return null;
+    }
+  };
+
+  const on = status?.enabled !== false;
+  const custom = status?.customRules ?? [];
+  const lists = status?.listFiles ?? [];
+  const baseName = String(status?.builtInFile ?? '').split(/[\\/]/).pop();
+  const ruleCount = (Number(status?.hosts) || 0) + (Number(status?.patterns) || 0);
+  const shortName = (file) => String(file ?? '').split(/[\\/]/).pop() || String(file ?? '');
+
+  const addRule = async () => {
+    const rule = draft.trim();
+    if (!rule) {
+      toast.error(t('set.adNeedRule'));
+      return;
+    }
+    if (await run(() => api.adblock.addRule(rule), t('set.adRuleDone'))) setDraft('');
+  };
+
+  const importList = async () => {
+    const res = await run(() => api.adblock.importList(), null);
+    if (res && !res.canceled) toast.success(t('set.adListDone', { name: shortName(res.file) }));
+  };
+
+  const testUrl = async () => {
+    const url = probe.trim();
+    if (!url) {
+      toast.error(t('set.adNeedUrl'));
+      return;
+    }
+    const res = await run(() => api.adblock.test(url), null);
+    if (res) setVerdict(res.blocked ? t('set.adTestBlocked', { rule: res.rule }) : t('set.adTestPass'));
+  };
+
+  return (
+    <Card data-adblock-card>
+      <CardHeader>
+        <span className="grid size-8 place-items-center rounded-lg bg-muted/50 ring-1 ring-border/60">
+          <Icon name="shield" size={15} />
+        </span>
+        <div className="min-w-0">
+          <CardTitle>{t('set.adTitle')}</CardTitle>
+          <CardDescription>{t('set.adDesc')}</CardDescription>
+        </div>
+        <CardAction>
+          <Badge variant={on ? 'success' : 'muted'} data-adblock-state>
+            <Icon name={on ? 'shield' : 'ban'} size={12} />
+            {on ? t('set.adOn') : t('set.adOff')}
+          </Badge>
+        </CardAction>
+      </CardHeader>
+      <CardContent className="grid gap-3">
+        <ToggleRow
+          title={t('set.adMaster')}
+          hint={t('set.adMasterHint')}
+          checked={on}
+          data-adblock-toggle
+          onChange={async (value) => {
+            await run(() => api.adblock.setEnabled(value), value ? t('set.adOnToast') : t('set.adOffToast'));
+          }}
+        />
+
+        <div className="grid gap-2 sm:grid-cols-3">
+          {[
+            ['zap', (Number(status?.total) || 0).toLocaleString(localeTag()), t('set.adTotal')],
+            ['clock', (Number(status?.blocked) || 0).toLocaleString(localeTag()), t('set.adSession')],
+            ['list', ruleCount.toLocaleString(localeTag()), t('set.adRules')],
+          ].map(([icon, value, label]) => (
+            <div key={label} data-adblock-count className="rounded-lg bg-muted/25 px-3 py-2.5 ring-1 ring-border/45">
+              <div className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
+                <Icon name={icon} size={12} />
+                {label}
+              </div>
+              <div className="mt-1 font-mono text-[20px] leading-none tabular-nums">{value}</div>
+            </div>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted-foreground">
+          <span className="rounded-md bg-muted/25 px-2 py-1 ring-1 ring-border/45">{t('set.adHostRules', { hosts: Number(status?.hosts) || 0, patterns: Number(status?.patterns) || 0 })}</span>
+          <span className="rounded-md bg-muted/25 px-2 py-1 ring-1 ring-border/45">{t('set.adCosmetic', { count: Number(status?.cosmetic) || 0 })}</span>
+          <span className="rounded-md bg-muted/25 px-2 py-1 ring-1 ring-border/45">{t('set.adExceptions', { count: Number(status?.exceptions) || 0 })}</span>
+          <span className="rounded-md bg-muted/25 px-2 py-1 ring-1 ring-border/45">{baseName || '–'}</span>
+        </div>
+
+        <div className="grid gap-1.5">
+          <div className="text-[12px] text-muted-foreground">{t('set.adTop')}</div>
+          {top.length ? (
+            <div className="grid gap-1" data-adblock-top>
+              {top.slice(0, 6).map((row) => (
+                <div key={row.host} className="flex items-center gap-2 text-[12px]">
+                  <Icon name="ban" size={12} className="text-muted-foreground" />
+                  <span className="min-w-0 truncate font-mono" title={row.host}>{row.host}</span>
+                  <span className="ml-auto font-mono tabular-nums text-muted-foreground">{row.count}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="text-[12px] text-muted-foreground" data-adblock-top-empty>{t('set.adTopEmpty')}</div>
+          )}
+        </div>
+
+        <div className="grid gap-2">
+          <div className="text-[12px] text-muted-foreground">{t('set.adCustom')}</div>
+          <div className="flex items-center gap-2">
+            <input
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => event.key === 'Enter' && addRule()}
+              placeholder={t('set.adRulePlaceholder')}
+              className={cn(INPUT_CLASS, 'font-mono text-[12px]')}
+              data-adblock-rule
+            />
+            <Button size="sm" variant="surface" onClick={addRule} data-adblock-add>
+              <Icon name="plus" size={14} />
+              {t('set.adAddRule')}
+            </Button>
+          </div>
+          {custom.length ? (
+            <div className="flex flex-wrap gap-1.5">
+              {custom.map((rule) => (
+                <span key={rule} className="flex items-center gap-1.5 rounded-md bg-muted/30 py-1 pl-2 pr-1 font-mono text-[11.5px] ring-1 ring-border/50">
+                  {rule}
+                  <button type="button" onClick={() => run(() => api.adblock.removeRule(rule), t('set.adRuleRemoved'))} className="grid size-4 place-items-center rounded text-muted-foreground transition-colors hover:text-foreground">
+                    <Icon name="close" size={11} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : (
+            <div className="text-[12px] text-muted-foreground">{t('set.adCustomEmpty')}</div>
+          )}
+        </div>
+
+        <div className="grid gap-2">
+          <div className="text-[12px] text-muted-foreground">{t('set.adImported')}</div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="surface" onClick={importList} data-adblock-import>
+              <Icon name="folder" size={14} />
+              {t('set.adImport')}
+            </Button>
+            {lists.length ? (
+              lists.map((file) => (
+                <span key={file} className="flex items-center gap-1.5 rounded-md bg-muted/30 py-1 pl-2 pr-1 text-[11.5px] ring-1 ring-border/50" title={file}>
+                  <Icon name="file-text" size={11} className="text-muted-foreground" />
+                  {shortName(file)}
+                  <button type="button" onClick={() => run(() => api.adblock.removeList(file), t('set.adListRemoved'))} className="grid size-4 place-items-center rounded text-muted-foreground transition-colors hover:text-foreground">
+                    <Icon name="close" size={11} />
+                  </button>
+                </span>
+              ))
+            ) : (
+              <span className="text-[11.5px] text-muted-foreground">{t('set.adNoList')}</span>
+            )}
+          </div>
+          <div className="text-[11.5px] text-muted-foreground">{t('set.adImportHint')}</div>
+        </div>
+
+        <div className="grid gap-2">
+          <div className="flex items-center gap-2">
+            <input
+              value={probe}
+              onChange={(event) => setProbe(event.target.value)}
+              onKeyDown={(event) => event.key === 'Enter' && testUrl()}
+              placeholder={t('set.adTestPlaceholder')}
+              className={cn(INPUT_CLASS, 'font-mono text-[12px]')}
+              data-adblock-probe
+            />
+            <Button size="sm" variant="ghost" onClick={testUrl} data-adblock-test>
+              <Icon name="search" size={14} />
+              {t('set.adTest')}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => run(() => api.adblock.reset(), t('set.adResetDone'))} data-adblock-reset>
+              <Icon name="rotate-ccw" size={14} />
+              {t('set.adReset')}
+            </Button>
+          </div>
+          {verdict ? (
+            <div className="text-[12px] text-muted-foreground" data-adblock-verdict>{verdict}</div>
+          ) : null}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+/*
+ * Yerleşik ses yükseltici (1.1.0).
+ *
+ * `src/main/audio.js` hands every open tab a Web Audio gain node, which is what lifts a page past the
+ * %100 its own player offers. This card is the general half of that control — the switch, the general
+ * level, and a row per open tab, so the level can be set from Ayarlar as well as from the browser
+ * toolbar. Every row carries what the *page* reported back, which is the only honest way to show that a
+ * boost is live rather than merely requested: Chromium refuses the graph without activation inside the
+ * page, and refuses it altogether for media the site loads cross-origin without CORS.
+ *
+ * Writes are debounced here rather than in main, because a slider fires an event per frame and each one
+ * would otherwise inject a script into every tab.
+ */
+function AudioCard() {
+  const t = useT();
+  const { data } = useNovus();
+  const [status, setStatus] = useState(data?.audio ?? null);
+  /* Values the user has moved but main has not answered for yet, keyed by tab id and 'master'. */
+  const [drafts, setDrafts] = useState({});
+  const timers = useRef(new Map());
+
+  const read = () => api.audio.status().then(setStatus).catch(() => {});
+
+  useEffect(() => {
+    read();
+    /* Rows appear, disappear and change their report on their own; nothing here is pushed from main. */
+    const every = setInterval(read, 5000);
+    return () => clearInterval(every);
+  }, []);
+
+  useEffect(() => {
+    const bag = timers.current;
+    return () => {
+      for (const timer of bag.values()) clearTimeout(timer);
+      bag.clear();
+    };
+  }, []);
+
+  const run = async (action, note) => {
+    try {
+      const res = await action();
+      if (res?.error) {
+        toast.error(res.error);
+        return null;
+      }
+      if (res) setStatus(res);
+      if (note) toast.success(note);
+      return res;
+    } catch {
+      toast.error(t('set.audioFailed'));
+      return null;
+    }
+  };
+
+  /** One trailing debounce per control, so a drag lands as a single write. */
+  const later = (key, fn) => {
+    const old = timers.current.get(key);
+    if (old) clearTimeout(old);
+    timers.current.set(key, setTimeout(() => {
+      timers.current.delete(key);
+      fn();
+    }, 220));
+  };
+
+  const pushMaster = (value) => {
+    setDrafts((prev) => ({ ...prev, master: value }));
+    later('master', async () => {
+      const res = await run(() => api.audio.setMaster(value), null);
+      if (res) setDrafts((prev) => ({ ...prev, master: undefined }));
+    });
+  };
+
+  const pushTab = (id, value) => {
+    setDrafts((prev) => ({ ...prev, [id]: value }));
+    later(id, async () => {
+      const res = await run(() => api.audio.setTab(id, value), null);
+      if (res) setDrafts((prev) => ({ ...prev, [id]: undefined }));
+    });
+  };
+
+  const on = status?.enabled !== false;
+  const master = drafts.master ?? Number(status?.master ?? 100);
+  const masterMax = Number(status?.masterMax) || 200;
+  const tabMax = Number(status?.tabMax) || 400;
+  const rows = status?.tabs ?? [];
+  const remembered = status?.remembered ?? [];
+  const label = (state) => ({
+    off: t('set.audioOff'),
+    idle: t('set.audioIdle'),
+    live: t('set.audioLive'),
+    pending: t('set.audioPending'),
+    gesture: t('set.audioGesture'),
+    tainted: t('set.audioTainted'),
+  })[state] ?? state;
+
+  const rowState = (entry) => (!on ? 'off' : entry.engaged ? 'live' : entry.reason === 'gesture-needed' || String(entry.reason).endsWith('context') || entry.reason === 'graph-refused' ? 'gesture' : entry.reason === 'cross-origin-media' ? 'tainted' : entry.factor !== 100 ? 'pending' : 'idle');
+
+  return (
+    <Card data-audio-card>
+      <CardHeader>
+        <span className="grid size-8 place-items-center rounded-lg bg-muted/50 ring-1 ring-border/60">
+          <Icon name="volume" size={15} />
+        </span>
+        <div className="min-w-0">
+          <CardTitle>{t('set.audioTitle')}</CardTitle>
+          <CardDescription>{t('set.audioDesc')}</CardDescription>
+        </div>
+        <CardAction>
+          <Badge variant={on ? 'success' : 'muted'} data-audio-state>
+            <Icon name={on ? 'volume' : 'volume-off'} size={12} />
+            {on ? t('set.audioOn') : t('set.audioOff')}
+          </Badge>
+        </CardAction>
+      </CardHeader>
+      <CardContent className="grid gap-3">
+        <ToggleRow
+          title={t('set.audioMaster')}
+          hint={t('set.audioMasterHint')}
+          checked={on}
+          data-audio-toggle
+          onChange={(value) => run(() => api.audio.setEnabled(value), value ? t('set.audioOnToast') : t('set.audioOffToast'))}
+        />
+
+        <div className="grid gap-2">
+          <div className="flex items-baseline gap-2 text-[12px] text-muted-foreground">
+            <Icon name="sliders" size={12} />
+            {t('set.audioGeneral')}
+            <span className="ml-auto font-mono tabular-nums text-foreground" data-audio-master-value>{master}%</span>
+            {master !== 100 ? (
+              <button
+                type="button"
+                onClick={() => run(() => api.audio.setMaster(100), t('set.audioNeutral'))}
+                className="grid size-5 place-items-center rounded text-muted-foreground transition-colors hover:text-foreground"
+                aria-label={t('set.audioNeutralAria')}
+                data-audio-master-reset
+              >
+                <Icon name="rotate-ccw" size={12} />
+              </button>
+            ) : null}
+          </div>
+          <Slider
+            min={0}
+            max={masterMax}
+            step={5}
+            value={master}
+            onValueChange={pushMaster}
+            aria-label={t('set.audioGeneralAria')}
+            data-audio-master
+          />
+          <div className="text-[11.5px] text-muted-foreground">{t('set.audioMasterRange', { max: masterMax })}</div>
+        </div>
+
+        <div className="grid gap-2">
+          <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
+            {t('set.audioTabs')}
+            <span className="font-mono tabular-nums">{rows.length}</span>
+            <Button size="sm" variant="ghost" className="ml-auto" onClick={() => run(() => api.audio.recheck(), t('set.audioRechecked'))} data-audio-recheck>
+              <Icon name="refresh" size={13} />
+              {t('set.audioRecheck')}
+            </Button>
+          </div>
+          {rows.length ? (
+            <div className="grid gap-2">
+              {rows.map((entry) => {
+                const gain = drafts[entry.id] ?? entry.gain;
+                const state = rowState(entry);
+                return (
+                  <div key={entry.id} data-audio-tab={entry.id} data-audio-tab-state={state} data-audio-tab-gain={gain} data-audio-tab-factor={entry.factor} className="flex items-center gap-2 rounded-lg bg-muted/20 px-2.5 py-2 ring-1 ring-border/45">
+                    <span className="w-6 shrink-0 font-mono text-[11px] text-muted-foreground">#{entry.id}</span>
+                    <span className="min-w-0 w-[26%] truncate text-[12px]" title={entry.host || '—'}>{entry.host || '—'}</span>
+                    <Slider
+                      min={0}
+                      max={tabMax}
+                      step={5}
+                      value={gain}
+                      onValueChange={(value) => pushTab(entry.id, value)}
+                      aria-label={t('set.audioTabAria', { id: entry.id })}
+                      data-audio-tab-slider
+                      className="min-w-0 flex-1"
+                    />
+                    <span className="w-11 shrink-0 text-right font-mono text-[11.5px] tabular-nums">{gain}%</span>
+                    <span className="w-14 shrink-0 text-right font-mono text-[11px] tabular-nums text-muted-foreground" title={t('set.audioFactorHint')}>
+                      {entry.factor}%
+                    </span>
+                    <span className="w-[68px] shrink-0 truncate text-[11px] text-muted-foreground">{label(state)}</span>
+                    {gain !== 100 ? (
+                      <button
+                        type="button"
+                        onClick={() => run(() => api.audio.resetTab(entry.id), t('set.audioNeutral'))}
+                        aria-label={t('set.audioNeutralAria')}
+                        className="grid size-4 shrink-0 place-items-center rounded text-muted-foreground transition-colors hover:text-foreground"
+                      >
+                        <Icon name="rotate-ccw" size={11} />
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="text-[12px] text-muted-foreground" data-audio-tabs-empty>{t('set.audioTabsEmpty')}</div>
+          )}
+        </div>
+
+        <div className="grid gap-1.5">
+          <div className="text-[12px] text-muted-foreground">{t('set.audioRemembered')}</div>
+          {remembered.length ? (
+            <div className="flex flex-wrap gap-1.5">
+              {remembered.map((entry) => (
+                <span key={entry.host} data-audio-remember className="flex items-center gap-1.5 rounded-md bg-muted/30 py-1 pl-2 pr-1 text-[11.5px] ring-1 ring-border/50">
+                  <Icon name="volume-1" size={11} className="text-muted-foreground" />
+                  {entry.host}
+                  <span className="font-mono tabular-nums">{entry.gain}%</span>
+                  <button
+                    type="button"
+                    onClick={() => run(() => api.audio.forgetHost(entry.host), t('set.audioForgot'))}
+                    aria-label={t('set.audioForget')}
+                    data-audio-forget
+                    className="grid size-4 place-items-center rounded text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    <Icon name="close" size={11} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : (
+            <div className="text-[12px] text-muted-foreground">{t('set.audioRememberEmpty')}</div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-muted-foreground">
+          <span className="rounded-md bg-muted/25 px-2 py-1 ring-1 ring-border/45">{t('set.audioCap', { max: tabMax })}</span>
+          <span className="rounded-md bg-muted/25 px-2 py-1 ring-1 ring-border/45">{t('set.audioLiveTabs', { count: rows.filter((entry) => entry.engaged).length })}</span>
+          <Button size="sm" variant="ghost" className="ml-auto" onClick={() => run(() => api.audio.resetAll(), t('set.audioResetAllDone'))} data-audio-reset-all>
+            <Icon name="undo" size={13} />
+            {t('set.audioResetAll')}
+          </Button>
+        </div>
+        <div className="text-[11.5px] text-muted-foreground">{t('set.audioLimitHint')}</div>
+      </CardContent>
+    </Card>
+  );
+}
 
 /**
  * Sistem tepsisi (0.8.0). Kapatmak uygulamayı öldürmez, sekmeler açık kalır; tepsi menüsü
@@ -309,6 +1023,23 @@ function TrayCard() {
               await setSettings({ closeToTray: Boolean(value) });
               toast.success(value ? t('set.trayOnToast') : t('set.trayOffToast'));
               reload();
+            }}
+          />
+        </div>
+        {/* Roadmap `rd.autostart`: the login item is armed elsewhere (Ayarlar → "Windows'da başlat"),
+            this decides whether that boot shows a window or simply joins the tray. */}
+        <div className="flex items-center gap-3 rounded-lg bg-muted/30 px-3 py-2.5 ring-1 ring-border/50">
+          <div className="min-w-0 leading-tight">
+            <div className="text-[13px]">{t('set.launchTray')}</div>
+            <div className="mt-0.5 text-[11.5px] text-muted-foreground">{t('set.launchTrayHint')}</div>
+          </div>
+          <Switch
+            checked={Boolean(settings.launchInTray)}
+            data-tray-autostart
+            className="ml-auto"
+            onCheckedChange={async (value) => {
+              await setSettings({ launchInTray: Boolean(value) });
+              toast.success(value ? t('set.launchTrayOn') : t('set.launchTrayOff'));
             }}
           />
         </div>
@@ -482,7 +1213,26 @@ function BackupCard({ onRefresh }) {
   const t = useT();
   const [busy, setBusy] = useState('');
   const [last, setLast] = useState(null);
+  const [diff, setDiff] = useState(null);
   const [confirmImport, setConfirmImport] = useState(false);
+
+  /* Roadmap `rd.backupDiff`: the answer to "what will change if I import this?" is shown
+     here, before the destructive choice, and never written anywhere. */
+  const runDiff = async (askBoth) => {
+    if (busy) return;
+    setBusy('diff');
+    try {
+      const res = await api.backup.diff({ askBoth });
+      if (res?.canceled) return;
+      if (res?.error) return toast.error(res.error);
+      setDiff(res);
+      toast.success(res.identical ? t('set.diffSame') : t('set.diffDone', { count: res.changed }));
+    } catch (err) {
+      toast.error(String(err?.message ?? err));
+    } finally {
+      setBusy('');
+    }
+  };
 
   const run = async (kind) => {
     if (busy) return;
@@ -541,7 +1291,44 @@ function BackupCard({ onRefresh }) {
             <Icon name={busy === 'report' ? 'loader' : 'file'} size={14} className={busy === 'report' ? 'animate-spin' : ''} />
             {t('set.report')}
           </Button>
+          <Button size="sm" variant="ghost" onClick={() => runDiff(false)} disabled={Boolean(busy)} data-backup-diff>
+            <Icon name={busy === 'diff' ? 'loader' : 'scale'} size={14} className={busy === 'diff' ? 'animate-spin' : ''} />
+            {t('set.diff')}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => runDiff(true)} disabled={Boolean(busy)} data-backup-diff-both>
+            <Icon name="layers" size={14} />
+            {t('set.diffBoth')}
+          </Button>
         </div>
+        {diff ? (
+          <div className="grid gap-1.5 rounded-lg bg-muted/25 p-2.5 ring-1 ring-border/45" data-backup-diff-result>
+            <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
+              <Badge variant={diff.identical ? 'success' : 'warning'}>
+                {diff.identical ? t('set.diffSame') : t('set.diffChanged', { count: diff.changed })}
+              </Badge>
+              <span className="text-muted-foreground">
+                {diff.sides.a.live ? t('set.diffLive') : diff.sides.a.label}
+                <span className="mx-1 opacity-60">↔</span>
+                {diff.sides.b.live ? t('set.diffLive') : diff.sides.b.label}
+              </span>
+              <Button size="sm" variant="ghost" className="ml-auto h-7 px-2" onClick={() => setDiff(null)}>
+                {t('common.close')}
+              </Button>
+            </div>
+            {diff.sections.map((row) => (
+              <div key={row.id} className="flex items-baseline gap-2 rounded-md bg-background/40 px-2.5 py-1.5 text-[11.5px] ring-1 ring-border/40">
+                <span className="w-24 shrink-0 text-muted-foreground">{t(`set.diffSection.${row.id}`)}</span>
+                <span className="font-mono text-[10.5px] opacity-70">{row.aCount} → {row.bCount}</span>
+                <span className="ml-auto flex items-center gap-2 font-mono text-[10.5px]">
+                  {row.added.length ? <span className="text-success">+{row.added.length}</span> : null}
+                  {row.removed.length ? <span className="text-destructive">-{row.removed.length}</span> : null}
+                  {row.changed.length ? <span className="text-warning">~{row.changed.length}</span> : null}
+                  {!row.added.length && !row.removed.length && !row.changed.length ? <span className="opacity-50">=</span> : null}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : null}
         {last ? (
           <div className="rounded-lg bg-muted/30 px-3 py-2 text-[11.5px] text-muted-foreground ring-1 ring-border/50" data-backup-last>
             {t('set.lastOp')} <span className="text-foreground/90">{last.text}</span>
@@ -576,9 +1363,9 @@ function BackupCard({ onRefresh }) {
   );
 }
 
-function ToggleRow({ title, hint, checked, onChange, disabled }) {
+function ToggleRow({ title, hint, checked, onChange, disabled, ...rest }) {
   return (
-    <div className="flex items-center gap-3 rounded-lg bg-muted/30 px-3 py-2.5 ring-1 ring-border/50">
+    <div className="flex items-center gap-3 rounded-lg bg-muted/30 px-3 py-2.5 ring-1 ring-border/50" {...rest}>
       <div className="min-w-0 leading-tight">
         <div className="text-[13px]">{title}</div>
         {hint ? <div className="mt-0.5 text-[11.5px] text-muted-foreground">{hint}</div> : null}
@@ -942,8 +1729,10 @@ function EngineRow({ engine, categories, onSaved, onRemove }) {
     <div
       data-engine-row={engine.id}
       data-engine-dirty={dirty ? '1' : '0'}
-      className="grid min-w-0 items-center gap-2 rounded-lg bg-muted/25 px-2.5 py-2 ring-1 ring-border/50 md:grid-cols-[auto_auto_minmax(105px,1fr)_minmax(180px,1.5fr)_92px_84px_auto]"
+      className="grid min-w-0 items-center gap-2 rounded-lg bg-muted/25 px-2.5 py-2 ring-1 ring-border/50 md:grid-cols-[auto_auto_auto_minmax(105px,1fr)_minmax(180px,1.5fr)_92px_84px_auto]"
     >
+      {/* The engine's own brand file, so a row reads as the site it searches. */}
+      <EngineLogo engine={engine} size={19} className="justify-self-center" />
       <span className="flex items-center" title={engine.enabled === false ? t('eng.rowOff') : t('eng.rowOn')}>
         <Switch
           data-engine-enabled={engine.id}

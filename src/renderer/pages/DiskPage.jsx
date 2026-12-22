@@ -1,62 +1,120 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '../lib/api';
+import { useNovus } from '../lib/store';
+import { useRoute } from '../lib/router';
 import { useT } from '../lib/i18n';
-import { fmtBytes, fmtDecimal, localeTag, pct } from '../lib/format';
-import { squarify } from '../lib/treemap';
+import { fmtBytes, fmtCount, fmtDecimal, localeTag, pct } from '../lib/format';
 import { cn } from '../lib/cn';
 import { Icon } from '../components/icons';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Skeleton } from '../components/ui/misc';
+import DiskMap from '../components/disk/DiskMap';
+import HealthCard from '../components/disk/HealthCard';
+import { Duplicates, EmptyFolders, LargestFiles, RecentFiles, TypeBreakdown } from '../components/disk/Analyses';
+import { ExportRow, SnapshotDiff, SystemEaters, UserTotals } from '../components/disk/SystemCards';
 
-const MAP_LIMIT = 36;
-const LIST_LIMIT = 10;
+const LIST_LIMIT = 12;
+
+/** Map look and scan depth, remembered in the profile (src/main/store.js). */
+const MODES = ['treemap', 'rings', 'bars'];
+const COLORS = ['index', 'cat', 'age'];
+const SORTS = ['size', 'name', 'age', 'type'];
+const BUDGETS = [
+  { ms: 4000, key: 'disk.budgetFast' },
+  { ms: 9000, key: 'disk.budgetNormal' },
+  { ms: 20000, key: 'disk.budgetDeep' },
+];
 
 /**
- * Disk alanı haritası (0.6.0): pick a drive or a folder, see a treemap of its
- * largest children and a ranked list; click any folder to drill in. Every scan is
- * read-only and budgeted (src/main/disk.js), so a huge drive answers "where is the
- * space going?" in seconds and flags what it could not finish (`partial`).
+ * Disk alanı haritası (redesigned in 1.1.0, madde 10).
+ *
+ * Pick a drive, watch the map fill in tile by tile while the walk is still running, then read the same
+ * scan five ways: rectangles, rings or bars, coloured by rank, by file type or by age. Under the map the
+ * ten analyses live — type breakdown, biggest single files, duplicate copies, empty folders, recent
+ * writes, the known Windows space eaters (each one linked to the Onar repair that shrinks it), per-user
+ * totals, the snapshot diff of the last visit, and a CSV/JSON export of whatever is on screen.
+ *
+ * Everything here is read-only. src/main/disk.js measures folders and never touches them; the only file
+ * this page can create is the report you explicitly save.
  */
 export default function DiskPage() {
   const t = useT();
+  const { query } = useRoute();
+  const { settings, setSettings } = useNovus();
   const [drives, setDrives] = useState(null);
   const [scan, setScan] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [live, setLive] = useState([]);
+  const [progress, setProgress] = useState(null);
   const requestRef = useRef(0);
+  const targetRef = useRef('');
+
+  const mode = MODES.includes(settings.diskMapMode) ? settings.diskMapMode : 'treemap';
+  const colorBy = COLORS.includes(settings.diskColorBy) ? settings.diskColorBy : 'index';
+  const sortBy = SORTS.includes(settings.diskSortBy) ? settings.diskSortBy : 'size';
+  const minPercent = Math.min(50, Math.max(0, Number(settings.diskMinPercent) || 0));
+  const showFiles = settings.diskShowFiles !== false;
+  const budgetMs = BUDGETS.some((row) => row.ms === Number(settings.diskBudgetMs)) ? Number(settings.diskBudgetMs) : 9000;
+  const view = { mode, colorBy, sortBy, minPercent, showFiles, budgetMs };
+  const setView = useCallback((patch) => setSettings(patch), [setSettings]);
 
   const loadDrives = useCallback(async () => {
     const rows = await api.disk.drives().catch(() => []);
     setDrives(Array.isArray(rows) ? rows : []);
   }, []);
 
+  useEffect(() => { loadDrives(); }, [loadDrives]);
+
+  /* Streaming scan: every finished folder arrives on disk:progress, so the map grows instead of
+     freezing. Steps for a folder the user has already left are dropped by the path guard. */
   useEffect(() => {
-    loadDrives();
-  }, [loadDrives]);
+    const off = api.disk.onProgress?.((step) => {
+      if (!step || step.path !== targetRef.current) return;
+      setProgress(step);
+      if (step.item) setLive((prev) => [...prev, step.item]);
+    });
+    return () => off?.();
+  }, []);
 
   const scanPath = useCallback(async (target) => {
     if (!target) return;
     const ticket = (requestRef.current += 1);
+    targetRef.current = target;
     setBusy(true);
     setError('');
-    const res = await api.disk.scan(target).catch((err) => ({ error: String(err?.message ?? err) }));
+    setLive([]);
+    setProgress(null);
+    const res = await api.disk.scan(target, { budgetMs }).catch((err) => ({ error: String(err?.message ?? err) }));
     if (ticket !== requestRef.current) return;
     setBusy(false);
+    setProgress(null);
+    setLive([]);
     if (res?.error) {
       setError(res.error);
       toast.error(res.error);
       return;
     }
     setScan(res);
-  }, []);
+  }, [budgetMs]);
 
   const pickFolder = async () => {
     const picked = await api.disk.pick().catch(() => null);
     if (picked) scanPath(picked);
   };
+
+  /* `#/disk?path=C:\\Users\\someone\\Downloads` opens straight into that folder, so any other page (or a
+     saved link) can hand the map a starting point. Read once, so a re-render never restarts a walk. */
+  const bootRef = useRef(false);
+  useEffect(() => {
+    if (bootRef.current) return;
+    bootRef.current = true;
+    const wanted = new URLSearchParams(query || '').get('path');
+    if (wanted) scanPath(wanted);
+  }, [query, scanPath]);
 
   const crumbParts = useMemo(() => {
     if (!scan?.path) return [];
@@ -69,8 +127,15 @@ export default function DiskPage() {
     return out;
   }, [scan]);
 
-  const children = scan?.children ?? [];
-  const topRow = children[0];
+  const rows = useMemo(() => {
+    const source = busy ? live : (scan?.children ?? []);
+    return showFiles ? source : source.filter((item) => item.isDir);
+  }, [busy, live, scan, showFiles]);
+  const runningTotal = busy ? (progress?.bytes ?? live.reduce((sum, item) => sum + item.size, 0)) : (scan?.total ?? 0);
+  const done = Boolean(progress?.total);
+  const ratio = done ? Math.min(100, Math.round((progress.measured / progress.total) * 100)) : 0;
+  const topRow = rows[0];
+  const activeDrive = scan?.path?.toUpperCase().slice(0, 2);
 
   return (
     <div className="grid gap-4" data-disk-page>
@@ -104,7 +169,7 @@ export default function DiskPage() {
           ) : (
             <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
               {drives.map((drive) => {
-                const active = Boolean(scan?.path?.toUpperCase().startsWith(drive.letter));
+                const active = activeDrive === drive.letter.slice(0, 2);
                 const tone = drive.percent >= 90 ? 'bg-destructive' : drive.percent >= 75 ? 'bg-warning' : 'bg-primary';
                 return (
                   <button
@@ -145,8 +210,6 @@ export default function DiskPage() {
         </CardContent>
       </Card>
 
-      <HealthCard />
-
       {!scan && !busy ? (
         <Card>
           <CardContent className="grid gap-2 py-6 text-center">
@@ -161,165 +224,164 @@ export default function DiskPage() {
         </Card>
       ) : null}
 
-      {scan ? (
-        <>
-          <Card data-disk-result>
-            <CardHeader>
-              <div className="flex min-w-0 items-center gap-1.5">
-                <Icon name="folder" size={15} className="shrink-0 text-primary" />
-                <nav className="flex min-w-0 flex-wrap items-center gap-1 text-[12.5px]" aria-label={t('disk.pathAria')}>
-                  {crumbParts.map((crumb, index) => (
-                    <span key={crumb.path} className="flex min-w-0 items-center gap-1">
-                      {index > 0 ? <Icon name="chevron-right" size={11} className="shrink-0 text-muted-foreground/60" /> : null}
-                      <button
-                        type="button"
-                        data-disk-crumb={index}
-                        onClick={() => index < crumbParts.length - 1 && !busy && scanPath(crumb.path)}
-                        className={cn(
-                          'max-w-[180px] truncate rounded px-1 py-0.5 transition-colors',
-                          index === crumbParts.length - 1 ? 'font-medium text-foreground' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
-                        )}
-                        title={crumb.path}
-                      >
-                        {crumb.label}
-                      </button>
-                    </span>
-                  ))}
-                </nav>
-              </div>
-              <CardAction className="flex flex-wrap items-center gap-1.5">
-                <Button size="sm" variant="ghost" onClick={() => scan.parent && scanPath(scan.parent)} disabled={busy || !scan.parent} data-disk-up>
-                  <Icon name="arrow-up" size={14} />
-                  {t('disk.up')}
-                </Button>
-                <Button size="sm" variant="surface" onClick={() => api.sys.revealPath(scan.path)} title={t('disk.reveal')}>
-                  <Icon name="external" size={14} />
-                  {t('disk.showFolder')}
-                </Button>
-              </CardAction>
-            </CardHeader>
-            <CardContent className="grid grid-cols-1 gap-3">
-              <div className="flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
-                <Badge variant="default" data-disk-total>{fmtBytes(scan.total)}</Badge>
-                <span data-disk-count>{t('disk.itemsFiles', { items: scan.children.length, files: scan.files.toLocaleString(localeTag()) })}</span>
-                <span className="opacity-50">·</span>
-                <span>{fmtDecimal(scan.durationMs / 1000)} {t('time.unitSecond')}</span>
-                {scan.truncated ? (
-                  <Badge variant="warning" data-disk-partial title={t('disk.partialTip')}>
-                    <Icon name="triangle-alert" size={12} />
-                    {t('disk.partial')}
-                  </Badge>
-                ) : null}
-                {busy ? (
-                  <span className="ml-auto inline-flex items-center gap-1.5 text-primary" data-disk-scanning>
-                    <Icon name="loader" size={13} className="animate-spin" />
-                    {t('disk.scanning')}
+      {scan || busy ? (
+        <Card data-disk-result data-disk-busy={busy ? '1' : '0'}>
+          <CardHeader>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Icon name="folder" size={15} className="shrink-0 text-primary" />
+              <nav className="flex min-w-0 flex-wrap items-center gap-1 text-[12.5px]" aria-label={t('disk.pathAria')}>
+                {crumbParts.length ? crumbParts.map((crumb, index) => (
+                  <span key={crumb.path} className="flex min-w-0 items-center gap-1">
+                    {index > 0 ? <Icon name="chevron-right" size={11} className="shrink-0 text-muted-foreground/60" /> : null}
+                    <button
+                      type="button"
+                      data-disk-crumb={index}
+                      onClick={() => index < crumbParts.length - 1 && !busy && scanPath(crumb.path)}
+                      className={cn(
+                        'max-w-[180px] truncate rounded px-1 py-0.5 transition-colors',
+                        index === crumbParts.length - 1 ? 'font-medium text-foreground' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                      )}
+                      title={crumb.path}
+                    >
+                      {crumb.label}
+                    </button>
                   </span>
-                ) : null}
-              </div>
-              <div className={cn('relative transition-opacity', busy && 'pointer-events-none opacity-50')}>
-                <DiskTreemap items={children} onDrill={(item) => item.isDir && scanPath(item.path)} />
-              </div>
-            </CardContent>
-          </Card>
-
-          <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-            <Card data-disk-list>
-              <CardHeader>
-                <span className="grid size-8 place-items-center rounded-lg bg-muted/50 ring-1 ring-border/60">
-                  <Icon name="flame" size={15} />
+                )) : <span className="truncate text-muted-foreground">{t('disk.measuring')}</span>}
+              </nav>
+            </div>
+            <CardAction className="flex flex-wrap items-center gap-1.5">
+              <Button size="sm" variant="ghost" onClick={() => scan.parent && scanPath(scan.parent)} disabled={busy || !scan?.parent} data-disk-up>
+                <Icon name="arrow-up" size={14} />
+                {t('disk.up')}
+              </Button>
+              <Button size="sm" variant="surface" onClick={() => api.sys.revealPath(scan.path)} disabled={!scan} title={t('disk.reveal')}>
+                <Icon name="external" size={14} />
+                {t('disk.showFolder')}
+              </Button>
+              <ExportRow scan={scan} />
+            </CardAction>
+          </CardHeader>
+          <CardContent className="grid grid-cols-1 gap-3">
+            {busy && done ? (
+              <div className="grid gap-1.5" data-disk-progress>
+                <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
+                  <span className="inline-flex min-w-0 items-center gap-1.5 text-primary">
+                    <Icon name="loader" size={13} className="animate-spin" />
+                    <span className="truncate">{t('disk.liveScan', { name: progress.name || '…' })}</span>
+                  </span>
+                  <span className="shrink-0 tabular-nums">{fmtCount(progress.measured)}/{fmtCount(progress.total)} · {fmtBytes(progress.bytes)}</span>
+                </div>
+                <span className="block h-1.5 overflow-hidden rounded-full bg-muted/70 ring-1 ring-inset ring-border/60">
+                  <span className="block h-full rounded-full brand-gradient transition-[width] duration-300" style={{ width: `${Math.max(2, ratio)}%` }} data-disk-progress-bar />
                 </span>
-                <div className="min-w-0">
-                  <CardTitle>{t('disk.largest')}</CardTitle>
-                  <CardDescription>{t('disk.largestDesc')}</CardDescription>
-                </div>
-              </CardHeader>
-              <CardContent className="grid grid-cols-1 gap-1.5">
-                {!children.length ? (
-                  <p className="text-[12.5px] text-muted-foreground">{t('disk.emptyFolder')}</p>
-                ) : (
-                  children.slice(0, LIST_LIMIT).map((item, index) => {
-                    const share = pct(item.size, scan.total);
-                    return (
-                      <div
-                        key={item.path}
-                        data-disk-row={item.name}
-                        data-disk-row-kind={item.isDir ? 'dir' : 'file'}
-                        className="flex min-w-0 items-center gap-2.5 rounded-lg bg-muted/25 px-2.5 py-2 ring-1 ring-border/45"
-                      >
-                        <span className="w-4 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground/70">{index + 1}</span>
-                        <Icon name={item.isDir ? 'folder' : 'file-text'} size={14} className={cn('shrink-0', item.isDir ? 'text-primary' : 'text-muted-foreground')} />
-                        {item.isDir ? (
-                          <button
-                            type="button"
-                            onClick={() => scanPath(item.path)}
-                            disabled={busy}
-                            className="min-w-0 flex-1 truncate text-left text-[12.5px] transition-colors hover:text-primary disabled:opacity-60"
-                            title={item.path}
-                          >
-                            {item.name}
-                          </button>
-                        ) : (
-                          <span className="min-w-0 flex-1 truncate text-[12.5px]" title={item.path}>{item.name}</span>
-                        )}
-                        {item.partial ? <Badge variant="warning" title={t('disk.partialMeasure')}>~</Badge> : null}
-                        <span className="hidden w-24 shrink-0 sm:block">
-                          <span className="block h-1.5 overflow-hidden rounded-full bg-background/70 ring-1 ring-border/40">
-                            <span
-                              className={cn('block h-full rounded-full', item.isDir ? 'bg-primary' : 'bg-info')}
-                              style={{ width: `${Math.max(2, pct(item.size, topRow?.size || scan.total))}%` }}
-                            />
-                          </span>
-                        </span>
-                        <span className="w-[92px] shrink-0 text-right text-[12px] tabular-nums" title={t('disk.rowTitle', { size: fmtBytes(item.size), share })}>
-                          {item.partial ? '~' : ''}{fmtBytes(item.size)}
-                        </span>
-                        {item.isDir ? (
-                          <Icon name="chevron-right" size={13} className="shrink-0 text-muted-foreground/60" />
-                        ) : (
-                          <Button size="icon-sm" variant="ghost" onClick={() => api.sys.revealPath(item.path)} title={t('disk.reveal')} aria-label={t('disk.revealFileAria', { name: item.name })}>
-                            <Icon name="external" size={13} />
-                          </Button>
-                        )}
-                      </div>
-                    );
-                  })
-                )}
-              </CardContent>
-            </Card>
+              </div>
+            ) : null}
 
-            <Card>
-              <CardHeader>
-                <span className="grid size-8 place-items-center rounded-lg bg-muted/50 ring-1 ring-border/60">
-                  <Icon name="info" size={15} />
-                </span>
-                <div className="min-w-0">
-                  <CardTitle>{t('disk.howTitle')}</CardTitle>
-                  <CardDescription>{t('disk.howDesc')}</CardDescription>
-                </div>
-              </CardHeader>
-              <CardContent className="grid gap-2 text-[12px] leading-relaxed text-muted-foreground">
-                <p>
-                  {t('disk.howP1')}
-                </p>
-                <p>
-                  <span className="text-foreground">“{t('disk.restTileShort')}”</span> {t('disk.howP2A')} {MAP_LIMIT} {t('disk.howP2B')}
-                  <span className="text-warning"> ~ </span> {t('disk.howP2C')}
-                </p>
-                <p>
-                  {t('disk.howP3A')}
-                  <span className="font-mono text-[11px]"> Application Data </span> {t('disk.howP3B')}
-                </p>
-                <div className="flex flex-wrap gap-2 pt-1">
-                  <Badge variant="default"><span className="size-2 rounded-sm bg-primary" /> {t('disk.dir')}</Badge>
-                  <Badge variant="info"><span className="size-2 rounded-sm bg-info" /> {t('disk.file')}</Badge>
-                  <Badge variant="warning">~ {t('disk.partialShort')}</Badge>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-        </>
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
+              <Badge variant="default" data-disk-total>{fmtBytes(runningTotal)}</Badge>
+              <span data-disk-count>{t('disk.itemsFiles', { items: rows.length, files: (scan?.files ?? 0).toLocaleString(localeTag()) })}</span>
+              <span className="opacity-50">·</span>
+              <span>{busy ? t('disk.scanning') : `${fmtDecimal((scan?.durationMs ?? 0) / 1000)} ${t('time.unitSecond')}`}</span>
+              {scan?.truncated && !busy ? (
+                <Badge variant="warning" data-disk-partial title={t('disk.partialTip')}>
+                  <Icon name="triangle-alert" size={12} />
+                  {t('disk.partial')}
+                </Badge>
+              ) : null}
+            </div>
+
+            <DiskToolbar view={view} setView={setView} rows={rows.length} />
+
+            <DiskMap
+              items={rows}
+              total={runningTotal || 1}
+              mode={mode}
+              colorBy={colorBy}
+              sortBy={sortBy}
+              minPercent={minPercent}
+              onDrill={(item) => item.isDir && !busy && scanPath(item.path)}
+            />
+          </CardContent>
+        </Card>
       ) : null}
+
+      {scan ? (
+        <Card data-disk-list>
+          <CardHeader>
+            <span className="grid size-8 place-items-center rounded-lg bg-muted/50 ring-1 ring-border/60">
+              <Icon name="list-ordered" size={15} />
+            </span>
+            <div className="min-w-0">
+              <CardTitle>{t('disk.largest')}</CardTitle>
+              <CardDescription>{t('disk.largestDesc')}</CardDescription>
+            </div>
+          </CardHeader>
+          <CardContent className="grid grid-cols-1 gap-1.5">
+            {!rows.length ? (
+              <p className="text-[12.5px] text-muted-foreground">{t('disk.emptyFolder')}</p>
+            ) : rows.slice(0, LIST_LIMIT).map((item, index) => {
+              const share = pct(item.size, runningTotal || scan.total);
+              return (
+                <div
+                  key={item.path}
+                  data-disk-row={item.name}
+                  data-disk-row-kind={item.isDir ? 'dir' : 'file'}
+                  className="flex min-w-0 items-center gap-2.5 rounded-lg bg-muted/25 px-2.5 py-2 ring-1 ring-border/45"
+                >
+                  <span className="w-4 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground/70">{index + 1}</span>
+                  <Icon name={item.isDir ? 'folder' : 'file-text'} size={14} className={cn('shrink-0', item.isDir ? 'text-primary' : 'text-muted-foreground')} />
+                  {item.isDir ? (
+                    <button
+                      type="button"
+                      onClick={() => scanPath(item.path)}
+                      disabled={busy}
+                      className="min-w-0 flex-1 truncate text-left text-[12.5px] transition-colors hover:text-primary disabled:opacity-60"
+                      title={item.path}
+                    >
+                      {item.name}
+                    </button>
+                  ) : (
+                    <span className="min-w-0 flex-1 truncate text-[12.5px]" title={item.path}>{item.name}</span>
+                  )}
+                  {item.partial ? <Badge variant="warning" title={t('disk.partialMeasure')}>~</Badge> : null}
+                  <span className="hidden w-24 shrink-0 sm:block">
+                    <span className="block h-1.5 overflow-hidden rounded-full bg-background/70 ring-1 ring-border/40">
+                      <span
+                        className={cn('block h-full rounded-full', item.isDir ? 'bg-primary' : 'bg-info')}
+                        style={{ width: `${Math.max(2, pct(item.size, topRow?.size || runningTotal))}%` }}
+                      />
+                    </span>
+                  </span>
+                  <span className="w-[92px] shrink-0 text-right text-[12px] tabular-nums" title={t('disk.rowTitle', { size: fmtBytes(item.size), share })}>
+                    {item.partial ? '~' : ''}{fmtBytes(item.size)}
+                  </span>
+                  {item.isDir ? (
+                    <Icon name="chevron-right" size={13} className="shrink-0 text-muted-foreground/60" />
+                  ) : (
+                    <Button size="icon-sm" variant="ghost" onClick={() => api.sys.revealPath(item.path)} title={t('disk.reveal')} aria-label={t('disk.revealFileAria', { name: item.name })}>
+                      <Icon name="external" size={13} />
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <TypeBreakdown path={scan?.path} budget={budgetMs} />
+        <LargestFiles path={scan?.path} onDrill={(parent) => scanPath(parent)} budget={budgetMs} />
+        <Duplicates path={scan?.path} budget={budgetMs} />
+        <EmptyFolders path={scan?.path} budget={budgetMs} />
+        <RecentFiles path={scan?.path} budget={budgetMs} />
+        <SnapshotDiff scan={scan} />
+      </div>
+
+      <SystemEaters budget={budgetMs} />
+      <UserTotals budget={budgetMs} />
+      <HealthCard />
+      <HowToRead />
 
       {busy && !scan ? (
         <Card>
@@ -336,180 +398,137 @@ export default function DiskPage() {
   );
 }
 
-const TONE_BADGE = { success: 'success', warning: 'warning', destructive: 'default', muted: 'muted', info: 'info' };
-
 /**
- * Donanım sağlığı (0.7.0): battery wear (design vs full-charge capacity), per-disk
- * status/media type and the TRIM (DisableDeleteNotify) flag. Read-only CIM queries in
- * src/main/health.js; a desktop without a battery simply shows the disk + TRIM section.
+ * Six switches that change only how the scan is drawn (plus how long a pass may take). They are saved to
+ * the profile, so the map opens the way you left it.
  */
-function HealthCard() {
+function DiskToolbar({ view, setView, rows }) {
   const t = useT();
-  const [health, setHealth] = useState(null);
-  const [loading, setLoading] = useState(false);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    const res = await api.disk.health().catch((err) => ({ error: String(err?.message ?? err) }));
-    setHealth(res);
-    setLoading(false);
-  }, []);
-
-  useEffect(() => { load(); }, [load]);
-
-  const disks = health?.disks ?? [];
   return (
-    <Card data-health-card>
-      <CardHeader>
-        <span className="grid size-8 place-items-center rounded-lg bg-muted/50 ring-1 ring-border/60">
-          <Icon name="activity" size={15} />
-        </span>
-        <div className="min-w-0">
-          <CardTitle>{t('health.title')}</CardTitle>
-          <CardDescription>{t('health.desc')}</CardDescription>
-        </div>
-        <CardAction>
-          <Button size="icon-sm" variant="ghost" onClick={load} disabled={loading} aria-label={t('health.refreshAria')} data-health-refresh>
-            <Icon name={loading ? 'loader' : 'refresh'} size={14} className={loading ? 'animate-spin' : ''} />
-          </Button>
-        </CardAction>
-      </CardHeader>
-      <CardContent className="grid gap-2">
-        {!health ? (
-          <Skeleton className="h-20" />
-        ) : health.error ? (
-          <p className="text-[12.5px] text-muted-foreground">{health.error}</p>
-        ) : (
-          <>
-            {health.hasBattery ? (
-              <div className="flex items-center gap-3 rounded-lg bg-muted/30 px-3 py-2.5 ring-1 ring-border/45">
-                <Icon name={health.charging ? 'battery-charging' : 'battery'} size={18} className="text-muted-foreground" />
-                <div className="min-w-0 flex-1 leading-tight">
-                  <div className="flex items-center gap-1.5 text-[12.5px]">
-                    <span className="font-medium">{t('health.battery')}</span>
-                    <span className="text-muted-foreground">{t('health.percentOf', { percent: health.percent })} · {health.statusLabel}</span>
-                  </div>
-                  <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-background/70 ring-1 ring-border/40">
-                    <div className={cn('h-full rounded-full', health.tone === 'destructive' ? 'bg-destructive' : health.tone === 'warning' ? 'bg-warning' : 'bg-primary')} style={{ width: `${Math.max(3, 100 - (health.wear ?? 0))}%` }} />
-                  </div>
-                </div>
-                <Badge variant={TONE_BADGE[health.tone] ?? 'muted'} data-health-wear>{t('health.wear', { percent: health.wear, grade: health.grade })}</Badge>
-              </div>
-            ) : null}
-            <div className="flex items-center gap-3 rounded-lg bg-muted/30 px-3 py-2.5 ring-1 ring-border/45">
-              <Icon name="zap" size={18} className="text-muted-foreground" />
-              <div className="min-w-0 flex-1 leading-tight">
-                <div className="text-[12.5px] font-medium">{t('health.trimTitle')}</div>
-                <div className="text-[11.5px] text-muted-foreground">{health.trim ? t('health.trimOn') : t('health.trimOff')}</div>
-              </div>
-              <Badge variant={health.trim ? 'success' : 'warning'} data-health-trim>{health.trim ? t('health.on') : t('health.off')}</Badge>
-            </div>
-            {disks.length ? (
-              <div className="grid gap-1.5">
-                {disks.map((disk, index) => (
-                  <div key={`${disk.model}-${index}`} className="flex items-center gap-3 rounded-lg bg-muted/30 px-3 py-2 ring-1 ring-border/45">
-                    <Icon name="disk" size={16} className="text-muted-foreground" />
-                    <div className="min-w-0 flex-1 leading-tight">
-                      <span className="block truncate text-[12.5px]" title={disk.model}>{disk.model || t('health.disk')}</span>
-                      <span className="block truncate text-[11px] text-muted-foreground">{disk.media} · {fmtBytes(disk.size)}</span>
-                    </div>
-                    <Badge variant={TONE_BADGE[disk.tone] ?? 'muted'} data-health-disk>{disk.health}</Badge>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-          </>
-        )}
-      </CardContent>
-    </Card>
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl bg-muted/25 px-3 py-2 text-[12px] ring-1 ring-border/45" data-disk-toolbar>
+      <Choice
+        label={t('disk.vMode')}
+        all={[...MODES]}
+        value={view.mode}
+        onPick={(mode) => setView({ diskMapMode: mode })}
+        text={(mode) => t(`disk.mode_${mode}`)}
+        data="mode"
+      />
+      <Choice
+        label={t('disk.vColor')}
+        all={[...COLORS]}
+        value={view.colorBy}
+        onPick={(colorBy) => setView({ diskColorBy: colorBy })}
+        text={(color) => t(`disk.color_${color}`)}
+        data="color"
+      />
+      <Choice
+        label={t('disk.vSort')}
+        all={[...SORTS]}
+        value={view.sortBy}
+        onPick={(sortBy) => setView({ diskSortBy: sortBy })}
+        text={(sort) => t(`disk.sort_${sort}`)}
+        data="sort"
+      />
+      <label className="flex items-center gap-2" data-disk-view-showfiles>
+        <span className="text-muted-foreground">{t('disk.vFiles')}</span>
+        <input
+          type="checkbox"
+          checked={view.showFiles}
+          onChange={(event) => setView({ diskShowFiles: event.target.checked })}
+          className="size-3.5 accent-[hsl(var(--primary))]"
+        />
+      </label>
+      <label className="flex items-center gap-2" data-disk-view-min>
+        <span className="text-muted-foreground">{t('disk.vMin')}</span>
+        <input
+          type="range"
+          min={0}
+          max={10}
+          step={1}
+          value={Math.min(10, view.minPercent)}
+          onChange={(event) => setView({ diskMinPercent: Number(event.target.value) })}
+          className="w-24"
+          title={t('disk.vMinTip')}
+        />
+        <span className="w-8 tabular-nums">{view.minPercent}%</span>
+      </label>
+      <label className="flex items-center gap-2" data-disk-view-budget>
+        <span className="text-muted-foreground">{t('disk.vBudget')}</span>
+        <select
+          value={view.budgetMs}
+          onChange={(event) => setView({ diskBudgetMs: Number(event.target.value) })}
+          className="rounded-md bg-background/70 px-1.5 py-1 text-[12px] ring-1 ring-border/60 outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+        >
+          {BUDGETS.map((row) => <option key={row.ms} value={row.ms}>{t(row.key)}</option>)}
+        </select>
+      </label>
+      <span className="ml-auto text-muted-foreground" data-disk-view-count>{t('disk.vShown', { count: rows })}</span>
+    </div>
   );
 }
 
-/**
- * The treemap itself: top items plus one aggregated “Diğer” tile. Layout runs in a
- * virtual 1000×340 box and tiles are placed in % so the map scales with the card
- * (a scrollbar appearing or a window resize can never push tiles out of bounds).
- */
-const MAP_W = 1000;
-const MAP_H = 340;
-
-function DiskTreemap({ items, onDrill }) {
-  const t = useT();
-  const tiles = useMemo(() => {
-    const sized = items.filter((item) => item.size > 0);
-    if (!sized.length) return [];
-    const head = sized.slice(0, MAP_LIMIT);
-    const rest = sized.slice(MAP_LIMIT);
-    const entries = head.map((item) => ({ key: item.path, name: item.name, value: item.size, isDir: item.isDir, partial: item.partial, path: item.path }));
-    if (rest.length) {
-      entries.push({
-        key: '__rest__',
-        name: `${t('disk.restTile')} (${rest.length})`,
-        value: rest.reduce((sum, item) => sum + item.size, 0),
-        isDir: false,
-        partial: rest.some((item) => item.partial),
-        path: '',
-        rest: true,
-      });
-    }
-    return squarify(entries, MAP_W, MAP_H);
-  }, [items, t]);
-
+function Choice({ label, all, value, onPick, text, data }) {
   return (
-    <div className="relative h-[340px] w-full overflow-hidden rounded-xl bg-background/50 ring-1 ring-border/50" data-disk-map>
-      {!tiles.length ? (
-        <div className="grid h-full place-items-center text-[12.5px] text-muted-foreground">{t('disk.mapEmpty')}</div>
-      ) : (
-        tiles.map((tile, index) => {
-          const hue = (index * 53 + 205) % 360;
-          const showSize = tile.w >= 86 && tile.h >= 38;
-          const showName = tile.h >= 20 && tile.w >= 30;
-          const style = {
-            left: `${(tile.x / MAP_W) * 100}%`,
-            top: `${(tile.y / MAP_H) * 100}%`,
-            // max(0.5px, …): a negative calc() width is invalid CSS and would fall back
-            // to auto (shrink-to-fit content), pushing tiny tiles out of the map.
-            width: `max(0.5px, calc(${(tile.w / MAP_W) * 100}% - 1.5px))`,
-            height: `max(0.5px, calc(${(tile.h / MAP_H) * 100}% - 1.5px))`,
-            backgroundColor: `hsl(${hue} 52% 40% / 0.62)`,
-            borderColor: `hsl(${hue} 68% 66% / 0.38)`,
-          };
-          const label = (
-            <>
-              {showName ? <span className="block truncate text-[11.5px] font-medium leading-tight text-white/95">{tile.rest ? tile.name : `${tile.partial ? '~' : ''}${tile.name}`}</span> : null}
-              {showSize ? <span className="mt-0.5 block truncate text-[10.5px] tabular-nums leading-tight text-white/70">{fmtBytes(tile.value)}</span> : null}
-            </>
-          );
-          // Padding and border only on labelled tiles: a border-box box can never be
-          // thinner than its own padding + border, which would inflate slivers.
-          const surface = cn('absolute overflow-hidden rounded-md', showName ? 'border px-1.5 py-1' : 'border-0 p-0');
-          return tile.isDir ? (
-            <button
-              key={tile.key}
-              type="button"
-              data-disk-tile={tile.name}
-              data-disk-tile-value={tile.value}
-              title={`${tile.name} · ${fmtBytes(tile.value)}${tile.partial ? ` (${t('disk.partialShort')})` : ''}${tile.isDir ? ` — ${t('disk.drillInto')}` : ''}`}
-              onClick={() => onDrill?.(tile)}
-              style={style}
-              className={cn(surface, 'text-left transition-[filter] hover:z-10 hover:brightness-125 focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70')}
-            >
-              {label}
-            </button>
-          ) : (
-            <div
-              key={tile.key}
-              data-disk-tile={tile.name}
-              data-disk-tile-value={tile.value}
-              title={`${tile.name} · ${fmtBytes(tile.value)}${tile.partial ? ` (${t('disk.partialShort')})` : ''}`}
-              style={style}
-              className={surface}
-            >
-              {label}
-            </div>
-          );
-        })
-      )}
-    </div>
+    <span className="flex items-center gap-1.5">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="flex items-center gap-0.5 rounded-lg bg-background/60 p-0.5 ring-1 ring-border/50" data-disk-view={data}>
+        {all.map((option) => (
+          <button
+            key={option}
+            type="button"
+            data-disk-view-option={option}
+            onClick={() => onPick(option)}
+            className={cn(
+              'rounded-md px-2 py-0.5 text-[11.5px] transition-colors',
+              value === option ? 'bg-primary/15 text-primary font-medium' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+            )}
+          >
+            {text(option)}
+          </button>
+        ))}
+      </span>
+    </span>
+  );
+}
+
+/** What the three modes are good at, and what “~” and “Diğer” actually promise. */
+function HowToRead() {
+  const t = useT();
+  return (
+    <Card>
+      <CardHeader>
+        <span className="grid size-8 place-items-center rounded-lg bg-muted/50 ring-1 ring-border/60">
+          <Icon name="info" size={15} />
+        </span>
+        <div className="min-w-0">
+          <CardTitle>{t('disk.howTitle')}</CardTitle>
+          <CardDescription>{t('disk.howDesc')}</CardDescription>
+        </div>
+      </CardHeader>
+      <CardContent className="grid gap-2 text-[12px] leading-relaxed text-muted-foreground">
+        <p>{t('disk.howP1')}</p>
+        <p>
+          {t('disk.howP3A')}
+          <span className="font-mono text-[11px]"> Application Data </span> {t('disk.howP3B')}
+        </p>
+        <ul className="grid gap-1">
+          <li><span className="font-medium text-foreground">{t('disk.mode_treemap')}</span> — {t('disk.howModeTreemap')}</li>
+          <li><span className="font-medium text-foreground">{t('disk.mode_rings')}</span> — {t('disk.howModeRings')}</li>
+          <li><span className="font-medium text-foreground">{t('disk.mode_bars')}</span> — {t('disk.howModeBars')}</li>
+          <li><span className="font-medium text-foreground">{t('disk.color_cat')}</span> — {t('disk.howColorCat')}</li>
+          <li><span className="font-medium text-foreground">{t('disk.color_age')}</span> — {t('disk.howColorAge')}</li>
+        </ul>
+        <p>
+          {t('disk.howRestA')} <span className="text-warning">“{t('disk.restTileShort')}”</span> {t('disk.howRestB')} <span className="text-warning">~</span> {t('disk.howRestC')}
+        </p>
+        <div className="flex flex-wrap gap-2 pt-1">
+          <Badge variant="default"><span className="size-2 rounded-sm bg-primary" /> {t('disk.dir')}</Badge>
+          <Badge variant="info"><span className="size-2 rounded-sm bg-info" /> {t('disk.file')}</Badge>
+          <Badge variant="warning">~ {t('disk.partialShort')}</Badge>
+          <Badge variant="destructive"><Icon name="lock" size={11} /> {t('disk.hogLocked')}</Badge>
+        </div>
+      </CardContent>
+    </Card>
   );
 }

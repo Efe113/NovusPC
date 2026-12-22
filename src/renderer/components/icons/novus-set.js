@@ -106,6 +106,7 @@ import {
  * @property {string} key      stable id used in <Icon name="key" />
  * @property {object} icon     lucide component
  * @property {string} label    Turkish display name
+ * @property {string} en       English display name, derived from the glyph itself
  * @property {string} group    group id
  * @property {string} groupName Turkish group name
  * @property {string} keywords search terms (icon library + command palette)
@@ -129,6 +130,18 @@ const GROUPS = {
   security: 'Güvenlik ve hesap',
   ui: 'Arayüz ve durum',
 };
+
+/**
+ * `LayoutDashboard` → 'Layout Dashboard', `Wand2` → 'Wand 2'. lucide sets `displayName` to the
+ * PascalCase glyph name, which is the only English copy this pack needs.
+ */
+function englishLabel(icon) {
+  return String(icon?.displayName ?? icon?.name ?? '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Za-z])(\d+)/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 /** [key, component, group, Turkish label, search keywords] */
 
@@ -666,6 +679,10 @@ export const NOVUS_ICON_LIST = RAW.map(([key, icon, group, label, keywords]) => 
   key,
   icon,
   label,
+  // 1.1.0 (`rd.mainTexts`): the English name is not a second hand-written table of 500 entries —
+  // lucide names the glyph it ships, and that name *is* the English word. Nothing to drift out of
+  // step, and an unknown component still shows the Turkish label rather than an empty tooltip.
+  en: englishLabel(icon) || label,
   group,
   groupName: GROUPS[group] ?? group,
   keywords,

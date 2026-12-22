@@ -19,16 +19,27 @@ const schedule = require('./schedule');
 const netdiag = require('./netdiag');
 const health = require('./health');
 const backup = require('./backup');
+const adblock = require('./adblock');
+const audio = require('./audio');
+const repair = require('./repair');
+const security = require('./security');
 const report = require('./report');
 const tray = require('./tray');
 const update = require('./update');
 const lang = require('./lang');
+const fsGeo = require('./window-fullscreen');
 const { detectBrowsers } = require('./browsers');
 const { DEFAULT_ENGINES, CATEGORIES, buildUrl, buildSearchSteps, validateEngine } = require('./engines');
 const stream = require('./novus-stream');
 
 /** Set by `registerIpc`: `--selftest` / `--shot=` must never raise the first-run dialog. */
 let harnessMode = false;
+/**
+ * Marker the Windows login item passes back to us (1.1.0, `rd.autostart`). Its only job is to say
+ * "this boot came from the sign-in folder, not from a double-click", which is the difference between
+ * showing a window and quietly joining the notification area.
+ */
+const TRAY_LAUNCH_ARG = '--tray-launch';
 /** `--ui=langgate` asks for that dialog back, so the shot can show it on an already-answered box. */
 let langGateMode = false;
 
@@ -58,10 +69,38 @@ function snapshot() {
     },
     systemLocale: Intl.getCanonicalLocales(app.getLocale?.() ?? 'tr')[0] ?? app.getLocale?.() ?? 'tr',
     langs: lang.LANGS,
+    /* Reklam engelleyici (1.1.0): the counter is part of the first paint, so it rides along with the
+       snapshot instead of costing the settings card a second round trip. */
+    adBlock: adblock.status(),
+    /* Ses yükseltici (1.1.0): same reason — the card paints its levels from the first snapshot. */
+    audio: audio.status(),
   };
 }
 
-function registerIpc({ getTabs, getWindow, refreshAppMenu, harness, langGate } = {}) {
+/**
+ * The Windows login entry, re-armed whenever either half changes (1.1.0, roadmap `rd.autostart`).
+ *
+ * `openAtLogin` alone would pop a full window onto the desktop the moment the user signs in, which is
+ * not what "Novus should be waiting for me" means. `--tray-launch` is the marker the login item hands
+ * back to us; `src/main/index.js` shows the window only when it is absent, and parks a quiet one in
+ * the notification area when it is. Harness runs never call this — `--selftest` rewrites userData and
+ * must not leave a certificate-less, half-configured startup entry behind.
+ *
+ * @param {boolean} [enabled] omit to re-apply the current switch with the new arguments
+ */
+function syncLoginItem(enabled) {
+  if (harnessMode) return Boolean(app.getLoginItemSettings().openAtLogin);
+  const settings = store.get().settings ?? {};
+  const on = enabled === undefined ? Boolean(app.getLoginItemSettings().openAtLogin) : Boolean(enabled);
+  app.setLoginItemSettings({
+    openAtLogin: on,
+    path: process.execPath,
+    args: settings.launchInTray ? [TRAY_LAUNCH_ARG] : [],
+  });
+  return on;
+}
+
+function registerIpc({ getTabs, getWindow, refreshAppMenu, setWindowFullScreen, harness, langGate } = {}) {
   harnessMode = Boolean(harness);
   langGateMode = Boolean(langGate);
   // ---------------------------------------------------------------- data
@@ -80,6 +119,9 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, harness, langGate } =
     /* Session (1.0.0): switching the preference off also drops what was saved. Leaving the strip
        behind would mean the next boot still reopens tabs the user just said they do not want. */
     if (patch && typeof patch === 'object' && patch.restoreSession === false) getTabs?.()?.clearSession();
+    /* `rd.autostart`: the login argument carries the tray choice, so turning it off has to rewrite
+       the entry — otherwise a boot would still come up invisible long after the switch was flipped. */
+    if (patch && typeof patch === 'object' && 'launchInTray' in patch && !harnessMode) syncLoginItem();
     return next;
   });
 
@@ -137,8 +179,11 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, harness, langGate } =
       const data = store.get();
       const plan = buildSearchSteps({ query, engines: data.engines, engineIds, freshness, deep });
       if (!plan.steps.length) return { ok: false, error: 'Seçili arama motoru yok' };
-      for (const step of plan.steps) {
-        const created = tabs.createTab(step.url, { activate: true });
+      /* 1.1.0: each step opens on the address built for it, and only the last one takes the
+         foreground. Activating every tab in turn used to attach and detach the view once per step,
+         which is what made a multi-engine open land on an arbitrary page. */
+      for (const [index, step] of plan.steps.entries()) {
+        const created = tabs.createTab(step.url, { activate: index === plan.steps.length - 1, title: `${step.name} · ${query}` });
         if (created?.error) return { ok: false, error: created.error };
       }
       const unique = [...new Map(plan.steps.map((step) => [step.id, { id: step.id, name: step.name, color: step.color }])).values()];
@@ -201,7 +246,10 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, harness, langGate } =
   }));
 
   // ----------------------------------------------------------------- tabs
-  ipcMain.handle('tabs:create', (_event, { url }) => getTabs()?.createTab(url ?? 'about:blank') ?? null);
+  /* 1.1.0 (bug fix): the caller's options are forwarded, so a tab opened with an assigned address
+     keeps that address instead of being created with defaults. `title` and `activate` were dropped
+     here entirely — a bulk open therefore could not say "this tab is a background one". */
+  ipcMain.handle('tabs:create', (_event, payload = {}) => getTabs()?.createTab(payload?.url ?? 'about:blank', payload?.options ?? {}) ?? null);
   ipcMain.handle('tabs:activate', (_event, { id }) => getTabs()?.activate(id));
   ipcMain.handle('tabs:reorder', (_event, { ids }) => getTabs()?.reorder(ids));
   ipcMain.handle('tabs:close', (_event, { id }) => getTabs()?.close(id));
@@ -235,6 +283,9 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, harness, langGate } =
   ipcMain.handle('boost:startup', () => startup.list());
   ipcMain.handle('boost:stats', () => boost.systemStats());
   ipcMain.handle('boost:readout', () => boost.boostReadout());
+  /* 1.1.0 (item 7): Performans artık salt bilgi paneli — sistem, RAM, CPU, disk, ağ ve GPU tek
+     yanıtta geliyor; hiçbir işlem yapmıyor, yalnızca sorgu çalıştırıyor. */
+  ipcMain.handle('boost:panel', () => boost.infoPanel());
 
   // ---------------------------------------------------- startup / procs / apps (0.5.0)
   ipcMain.handle('startup:list', () => startup.list());
@@ -250,11 +301,50 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, harness, langGate } =
   // ------------------------------------------------- disk map (0.6.0 / 0.7.0)
   ipcMain.handle('disk:drives', () => disk.listDrives());
   ipcMain.handle('disk:health', () => health.healthScan());
-  ipcMain.handle('disk:scan', (_event, payload) => disk.scanFolder({
+  /* 1.1.0 (madde 10): the map streams every finished folder over `disk:progress` while the scan runs, so
+     the treemap grows tile by tile instead of freezing and then appearing. The finished scan is also
+     recorded as a snapshot, which is what the "what grew here?" card compares against. */
+  ipcMain.handle('disk:scan', (event, payload) => disk.scanFolder({
     path: payload?.path,
     budgetMs: payload?.budgetMs,
     maxEntries: payload?.maxEntries,
+    onProgress: (step) => {
+      if (!event.sender.isDestroyed()) event.sender.send('disk:progress', step);
+    },
+  }).then((res) => {
+    if (!res?.error) disk.recordScan(res);
+    return res;
   }));
+  /* The ten new analyses. Each one is read-only and each one owns its own time budget. */
+  ipcMain.handle('disk:types', (_event, payload) => disk.typeBreakdown(payload ?? {}));
+  ipcMain.handle('disk:largest', (_event, payload) => disk.largestFiles(payload ?? {}));
+  ipcMain.handle('disk:duplicates', (_event, payload) => disk.findDuplicates(payload ?? {}));
+  ipcMain.handle('disk:empty', (_event, payload) => disk.emptyFolders(payload ?? {}));
+  ipcMain.handle('disk:recent', (_event, payload) => disk.recentFiles(payload ?? {}));
+  ipcMain.handle('disk:hogs', async (_event, payload) => disk.systemHogs({
+    budgetMs: payload?.budgetMs,
+    driveRoots: (await disk.listDrives()).map((drive) => drive.letter),
+  }));
+  ipcMain.handle('disk:users', (_event, payload) => disk.userProfiles({ budgetMs: payload?.budgetMs }));
+  ipcMain.handle('disk:snapshots', () => disk.snapshots());
+  ipcMain.handle('disk:diff', (_event, payload) => disk.diffScan(payload?.scan ?? payload ?? {}));
+  ipcMain.handle('disk:clearSnapshots', () => disk.clearSnapshots());
+  /* The report the user asks for: build the text, let the person choose where it lands. */
+  ipcMain.handle('disk:export', async (_event, payload) => {
+    const built = disk.buildExport(payload?.scan ?? {}, payload?.format);
+    if (!built?.text) return { error: 'Dışa aktarılacak bir tarama yok.' };
+    let target = typeof payload?.file === 'string' && payload.file ? payload.file : '';
+    if (!target) {
+      const res = await dialog.showSaveDialog({
+        title: 'Disk haritasını dışa aktar',
+        defaultPath: built.name,
+        filters: built.format === 'json' ? [{ name: 'JSON', extensions: ['json'] }] : [{ name: 'CSV', extensions: ['csv'] }],
+      });
+      if (res.canceled || !res.filePath) return { canceled: true };
+      target = res.filePath;
+    }
+    return disk.writeExport(target, payload?.scan ?? {}, payload?.format);
+  });
   ipcMain.handle('disk:pick', async () => {
     const res = await dialog.showOpenDialog({ properties: ['openDirectory'] });
     return res.canceled ? null : res.filePaths[0];
@@ -312,6 +402,33 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, harness, langGate } =
     }
     return backup.importBackup(target);
   });
+  /* Roadmap `rd.backupDiff` (1.1.0): "what would this file change?" is answered before the
+     import dialog, never after. No payload means "pick one backup and compare it against the
+     profile that is live right now"; `askBoth` is the second mode, used by the settings card. */
+  ipcMain.handle('backup:diff', async (_event, { a = null, b = null, askBoth = false } = {}) => {
+    const pick = async (title) => {
+      const res = await dialog.showOpenDialog({
+        title,
+        filters: [{ name: 'Novus yedeği', extensions: ['json'] }],
+        properties: ['openFile'],
+      });
+      return res.canceled ? null : res.filePaths[0];
+    };
+    let left = typeof a === 'string' ? a : null;
+    let right = typeof b === 'string' ? b : null;
+    if (!left && !right) {
+      if (askBoth) {
+        left = await pick('Karşılaştırılacak ilk yedek');
+        if (!left) return { canceled: true };
+        right = await pick('Karşılaştırılacak ikinci yedek');
+        if (!right) return { canceled: true };
+      } else {
+        right = await pick('Yedeği mevcut profilyle karşılaştır');
+        if (!right) return { canceled: true };
+      }
+    }
+    return backup.diff({ a: left, b: right });
+  });
   ipcMain.handle('report:export', async (_event, { file } = {}) => {
     let target = typeof file === 'string' ? file : null;
     if (!target) {
@@ -326,13 +443,84 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, harness, langGate } =
     return report.writeReport(target);
   });
 
+  /* Reklam engelleyici (1.1.0): filter-list blocking for the embedded tabs. Every edit returns the
+     fresh `status()` so the card repaints its counters from the same response. `importList` opens a
+     picker when no path is given, because a downloaded EasyList stays wherever the user put it —
+     Novus only remembers the path and re-reads it. */
+  ipcMain.handle('adblock:status', () => adblock.status());
+  ipcMain.handle('adblock:top', () => adblock.top());
+  ipcMain.handle('adblock:setEnabled', (_event, { on } = {}) => adblock.setEnabled(on));
+  ipcMain.handle('adblock:reset', () => adblock.reset());
+  ipcMain.handle('adblock:addRule', (_event, { rule } = {}) => adblock.addRule(rule));
+  ipcMain.handle('adblock:removeRule', (_event, { rule } = {}) => adblock.removeRule(rule));
+  ipcMain.handle('adblock:removeList', (_event, { file } = {}) => adblock.removeList(file));
+  ipcMain.handle('adblock:test', (_event, { url, pageUrl } = {}) => adblock.test(url, pageUrl));
+  ipcMain.handle('adblock:importList', async (_event, { file } = {}) => {
+    let target = typeof file === 'string' ? file : null;
+    if (!target) {
+      const res = await dialog.showOpenDialog({
+        title: 'Filtre listesi içe aktar',
+        filters: [{ name: 'Filtre listesi', extensions: ['txt', 'list'] }, { name: 'Tümü', extensions: ['*'] }],
+        properties: ['openFile'],
+      });
+      if (res.canceled) return { canceled: true };
+      target = res.filePaths[0];
+    }
+    return adblock.importList(target);
+  });
+
+  /* Yerleşik ses yükseltici (1.1.0): Web Audio gain above %100 inside the embedded tabs. Each mutation
+     answers with the whole `status()`, so the toolbar and the settings card repaint from one response and
+     can never disagree about what level a tab is at. */
+  ipcMain.handle('audio:status', () => audio.status());
+  ipcMain.handle('audio:setEnabled', (_event, { on } = {}) => audio.setEnabled(on));
+  ipcMain.handle('audio:setMaster', (_event, { value } = {}) => audio.setMaster(value));
+  ipcMain.handle('audio:setTab', (_event, { id, value } = {}) => audio.setTab(id, value));
+  ipcMain.handle('audio:resetTab', (_event, { id } = {}) => audio.resetTab(id));
+  ipcMain.handle('audio:resetAll', () => audio.resetAll());
+  ipcMain.handle('audio:forgetHost', (_event, { host } = {}) => audio.forgetHost(host));
+  ipcMain.handle('audio:read', async (_event, { id } = {}) => audio.read(id));
+  ipcMain.handle('audio:recheck', () => audio.recheck());
+
+  /* Onar sayfası (1.1.0, item 7): katalogdaki her onarım bir id ile çağrılır. Komut yolları
+     src/main/repair.js içinde durur; arayüz ne bir çalıştırılabilir ad ne bir klasör gönderebilir.
+     `confirm` her, `ack` riskli satırlarda ayrıca şarttır ve kapı motorun kendisindedir. */
+  ipcMain.handle('repair:list', () => repair.list());
+  ipcMain.handle('repair:stats', () => repair.stats());
+  ipcMain.handle('repair:run', (_event, { id, confirm, ack } = {}) => repair.run({ id, confirm, ack }));
+  ipcMain.handle('repair:runSafe', (_event, { confirm } = {}) => repair.runSafe({ confirm }));
+  ipcMain.handle('repair:history', () => repair.history());
+  ipcMain.handle('repair:clearHistory', () => repair.clearHistory());
+
+  /* Güvenlik taraması (1.1.0, item 8): Onar sayfasının altındaki altı katmanlı, salt okunur tarama.
+     Katmanlar yalnızca id ile seçilir; dosya yolları ters yöne (ana süreç → arayüz) gider, çünkü
+     taranan adlar rastgeledir. İlerleme `security:progress` ile akar. */
+  ipcMain.handle('security:layers', () => security.layerList());
+  ipcMain.handle('security:status', () => security.status());
+  ipcMain.handle('security:scan', (event, payload) => security.scan({
+    ...(payload ?? {}),
+    onProgress: (step) => {
+      if (!event.sender.isDestroyed()) event.sender.send('security:progress', step);
+    },
+  }));
+  ipcMain.handle('security:history', () => security.history());
+  ipcMain.handle('security:clearHistory', () => security.clearHistory());
+  ipcMain.handle('security:ignore', (_event, { signature } = {}) => security.ignore(signature));
+  ipcMain.handle('security:unignore', (_event, { signature } = {}) => security.unignore(signature));
+  ipcMain.handle('security:clearIgnored', () => security.clearIgnored());
+  ipcMain.handle('security:importHashes', (_event, { text } = {}) => security.importHashes(text));
+  ipcMain.handle('security:clearHashes', () => security.clearHashes());
+
   // ------------------------------------------------- window / fullscreen (0.7.0)
   ipcMain.handle('window:fullscreen', (_event, { on } = {}) => {
+    if (typeof setWindowFullScreen === 'function') return setWindowFullScreen(Boolean(on));
     const win = typeof getWindow === 'function' ? getWindow() : null;
     if (!win) return { error: 'pencere yok' };
     win.setFullScreen(Boolean(on));
     return { on: win.isFullScreen() };
   });
+  /* 1.1.0: what the window will return to when fullscreen ends, so the UI can say so honestly. */
+  ipcMain.handle('window:fullscreenBox', () => fsGeo.state());
   ipcMain.handle('window:isFullscreen', () => {
     const win = typeof getWindow === 'function' ? getWindow() : null;
     return { on: Boolean(win?.isFullScreen()) };
@@ -411,7 +599,7 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, harness, langGate } =
     opener.openUrls({ urls: [url], browserId, mode }));
   ipcMain.handle('sys:revealPath', (_event, { path: target }) => shell.showItemInFolder(target));
   ipcMain.handle('sys:setAutostart', (_event, { enabled }) => {
-    app.setLoginItemSettings({ openAtLogin: Boolean(enabled), path: process.execPath });
+    syncLoginItem(Boolean(enabled));
     return app.getLoginItemSettings().openAtLogin;
   });
   ipcMain.handle('sys:autostart', () => app.getLoginItemSettings().openAtLogin);
@@ -468,4 +656,4 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, harness, langGate } =
   ipcMain.handle('update:reveal', () => update.revealFile());
 }
 
-module.exports = { registerIpc, snapshot };
+module.exports = { registerIpc, snapshot, syncLoginItem, TRAY_LAUNCH_ARG };
