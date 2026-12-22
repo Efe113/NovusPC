@@ -20,9 +20,10 @@ function buildStub() {
     links: namespace(['add', 'update', 'remove', 'favorite', 'reorder', 'open', 'openIn', 'groups']),
     search: namespace(['run', 'preview']),
     engines: namespace(['reset', 'upsert', 'remove']),
-    tabs: Object.assign(namespace(['create', 'activate', 'duplicate', 'reorder', 'close', 'navigate', 'back', 'forward', 'reload', 'stop', 'zoom', 'setBounds', 'detach', 'reattach', 'list', 'clearSession', 'sendToBrowser', 'detachToWindow', 'reattachToMain', 'toggleDetach']), {
+    tabs: Object.assign(namespace(['create', 'activate', 'duplicate', 'reorder', 'close', 'setPinned', 'setMuted', 'navigate', 'back', 'forward', 'reload', 'stop', 'zoom', 'setBounds', 'detach', 'reattach', 'list', 'clearSession', 'sendToBrowser', 'detachToWindow', 'reattachToMain', 'toggleDetach', 'find', 'stopFind']), {
       onChanged: () => () => {},
       onError: () => () => {},
+      onFound: () => () => {},
     }),
     boost: namespace(['junk', 'startup', 'stats', 'readout', 'panel']),
     /* Onar sayfası (1.1.0). A rejected `list` is enough for the stub: the page falls back to the
@@ -41,13 +42,21 @@ function buildStub() {
     profiles: namespace(['list', 'save', 'remove', 'apply', 'status', 'detect']),
     net: namespace(['ping', 'trace']),
     backup: namespace(['export', 'import', 'diff']),
+    /* Tasarım Stüdyosu profilleri (1.2.0). Köprü yoksa `presets` reddedilir ve profil satırı çizilmez. */
+    design: namespace(['presets', 'export', 'import']),
     report: namespace(['export', 'auto']),
     /* Reklam engelleyici (1.1.0). A rejected `status` is enough here: the card falls back to the
        counters that already came with the data snapshot, so it still paints without a bridge. */
-    adblock: namespace(['status', 'top', 'setEnabled', 'reset', 'addRule', 'removeRule', 'importList', 'removeList', 'test']),
+    adblock: namespace(['status', 'top', 'setEnabled', 'reset', 'addRule', 'removeRule', 'importList', 'removeList', 'test', 'allowHost', 'unallowHost']),
     /* Ses yükseltici (1.1.0). `status` is enough to fail for the stub: both surfaces fall back to the
        levels that came with the data snapshot, so the toolbar and the card still paint without a bridge. */
     audio: namespace(['status', 'setEnabled', 'setMaster', 'setTab', 'resetTab', 'resetAll', 'forgetHost', 'read', 'recheck']),
+    /* İndirme yöneticisi (1.2.0). Köprü yoksa `list` reddedilir ve panel boş kalır; iki olay
+       dinleyicisi de sessiz bir temizleme işlevi döndürür. */
+    downloads: Object.assign(namespace(['list', 'pause', 'resume', 'cancel', 'remove', 'clear', 'open', 'reveal']), {
+      onChanged: () => () => {},
+      onDone: () => () => {},
+    }),
     tray: namespace(['status', 'hide']),
     win: Object.assign(namespace(['setFullscreen', 'isFullscreen', 'fullscreenBox']), { onFullscreen: () => () => {} }),
     schedule: namespace(['status', 'install', 'remove', 'runNow']),

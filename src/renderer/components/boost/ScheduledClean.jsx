@@ -26,6 +26,9 @@ const HOURS = Array.from({ length: 24 }, (_, hour) => ({ value: String(hour), la
  * 0.8.0 bolts the weekly system report onto the same run: every execution also writes a
  * Markdown summary into `reports/` and keeps the newest handful. It is a bonus — a failed
  * report never marks the cleaning run as failed.
+ *
+ * 1.2.0 adds the disk pulse: the same run also records how full the fixed drives are, shown
+ * as a settings row and as a chip on each log row.
  */
 export default function ScheduledClean() {
   const t = useT();
@@ -92,7 +95,9 @@ export default function ScheduledClean() {
     } else if (res?.ok) {
       toast.success(t('sched.doneToast', { size: fmtBytes(res.freed) }), {
         description: t('sched.doneDesc', { deleted: res.deleted, skipped: res.skipped, reg: res.backupCount })
-          + (res.reportFile ? ` · ${t('sched.reportTag')} ${base(res.reportFile)}` : ''),
+          + (res.reportFile ? ` · ${t('sched.reportTag')} ${base(res.reportFile)}` : '')
+          + (res.scan?.ok ? ` · ${t('sched.scan.tag', { count: res.scan.total })}` : '')
+          + (res.disk?.ok && res.disk.drives?.[0] ? ` · ${t('sched.disk.tag', { letter: res.disk.drives[0].letter, percent: res.disk.drives[0].percent })}` : ''),
       });
     } else {
       toast.warning(res?.error || t('sched.failed'));
@@ -102,6 +107,8 @@ export default function ScheduledClean() {
 
   const log = status?.log ?? [];
   const weekly = status?.weeklyReport !== false;
+  const diskSnap = status?.diskSnapshot !== false;
+  const latestDisk = log[0]?.disk?.ok && log[0].disk.drives?.length ? log[0].disk.drives[0] : null;
 
   return (
     <Card data-sched-card data-weekly-card>
@@ -204,6 +211,34 @@ export default function ScheduledClean() {
               />
             </div>
 
+            {/* 1.2.0: the disk pulse half of the weekly run. */}
+            <div className="flex items-center gap-3 rounded-lg bg-muted/30 px-3 py-2.5 ring-1 ring-border/50" data-sched-disk-row>
+              <div className="min-w-0 leading-tight">
+                <div className="flex items-center gap-1.5 text-[13px]">
+                  <Icon name="disk" size={13} className="text-muted-foreground" />
+                  {t('sched.diskSnap')}
+                </div>
+                <div
+                  className="mt-0.5 truncate text-[11.5px] text-muted-foreground"
+                  title={latestDisk ? t('sched.diskSnapLatest', { letter: latestDisk.letter, percent: latestDisk.percent, free: fmtBytes(latestDisk.free) }) : ''}
+                >
+                  {latestDisk
+                    ? t('sched.diskSnapLatest', { letter: latestDisk.letter, percent: latestDisk.percent, free: fmtBytes(latestDisk.free) })
+                    : t('sched.diskSnapNone')}
+                </div>
+              </div>
+              <Switch
+                checked={diskSnap}
+                data-disk-snapshot-toggle
+                className="ml-auto"
+                onCheckedChange={async (value) => {
+                  await setSettings({ diskSnapshot: Boolean(value) });
+                  toast.success(value ? t('sched.diskSnapOn') : t('sched.diskSnapOff'));
+                  await load();
+                }}
+              />
+            </div>
+
             <div className="grid gap-1" data-sched-log>
               <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">{t('sched.runs')}</div>
               {!log.length ? (
@@ -223,6 +258,29 @@ export default function ScheduledClean() {
                       </span>
                     ) : null}
                     {entry.reportError ? <span className="truncate text-warning" title={entry.reportError} data-sched-report-error>· {t('sched.reportTag')}: {entry.reportError}</span> : null}
+                    {entry.scan?.ok ? (
+                      <span
+                        className="inline-flex items-center gap-1 text-muted-foreground"
+                        data-sched-scan={entry.scan.verdict}
+                        data-sched-scan-total={entry.scan.total}
+                        title={t(`sec.verdict.${entry.scan.verdict}`)}
+                      >
+                        · <Icon name="shield" size={11} />
+                        <span>{t('sched.scan.tag', { count: entry.scan.total })}</span>
+                      </span>
+                    ) : null}
+                    {entry.scan && !entry.scan.ok && entry.scan.error ? <span className="truncate text-warning" title={entry.scan.error} data-sched-scan-error>· {t('sched.scan.tagError')}</span> : null}
+                    {entry.disk?.ok && entry.disk.drives?.length ? (
+                      <span
+                        className="inline-flex items-center gap-1 text-muted-foreground"
+                        data-sched-disk={entry.disk.drives[0].letter}
+                        data-sched-disk-pct={entry.disk.drives[0].percent}
+                        title={entry.disk.drives.map((drive) => `${drive.letter} %${drive.percent} · ${fmtBytes(drive.free)}`).join(' · ')}
+                      >
+                        · <Icon name="disk" size={11} />
+                        <span>{t('sched.disk.tag', { letter: entry.disk.drives[0].letter, percent: entry.disk.drives[0].percent })}</span>
+                      </span>
+                    ) : null}
                     {entry.error ? <span className="truncate text-warning" title={entry.error}>· {entry.error}</span> : null}
                     <span className="ml-auto shrink-0 text-muted-foreground/70" title={new Date(entry.at).toLocaleString(localeTag())}>{fmtAgo(entry.at)}</span>
                   </div>

@@ -263,10 +263,18 @@ function DesignStudioCard() {
   const [draft, setDraft] = useState(null);
   const [group, setGroup] = useState('color');
   const [query, setQuery] = useState('');
+  const [presets, setPresets] = useState([]);
+  const [busy, setBusy] = useState('');
   const design = draft ?? settings.design ?? {};
 
   /* The server snapshot is the truth; as soon as it answers, stop overriding it with the draft. */
   useEffect(() => { setDraft(null); }, [settings.design]);
+
+  /* 1.2.0: curated presets come from the main process (`design.presets()`), so the card and the
+     store read the same list; no bridge means no preset row, never a crash. */
+  useEffect(() => {
+    api.design?.presets?.().then((rows) => { if (Array.isArray(rows)) setPresets(rows); }).catch(() => {});
+  }, []);
 
   const commit = (next) => {
     setDraft(next);
@@ -274,23 +282,62 @@ function DesignStudioCard() {
     setSettings({ design: next });
   };
 
+  /* Replacing means sending every token id, defaults included: main merges key by key before it
+     sanitises, so a bare map would leave the old overrides of untouched tokens behind. */
+  const replace = (map, note) => {
+    const next = {};
+    for (const token of DESIGN_TOKENS) next[token.id] = token.v;
+    Object.assign(next, map ?? {});
+    commit(next);
+    if (note) toast.success(note);
+  };
+
+  const runIO = async (kind) => {
+    if (busy) return;
+    setBusy(kind);
+    try {
+      if (kind === 'export') {
+        const res = await api.design.export();
+        if (res?.canceled) return;
+        if (res?.error) return toast.error(res.error);
+        toast.success(t('set.designExported'), { description: res.file });
+      } else {
+        const res = await api.design.import();
+        if (res?.canceled) return;
+        if (res?.error) return toast.error(res.error);
+        replace(res.design, t('set.designImported', { count: res.count ?? 0 }));
+        if (res.rejected) toast.warning(t('set.designRejected', { count: res.rejected }));
+      }
+    } catch {
+      toast.error(kind === 'export' ? t('set.designExportFailed') : t('set.designImportFailed'));
+    } finally {
+      setBusy('');
+    }
+  };
+
   const valueOf = (token) => (design[token.id] === undefined ? token.v : design[token.id]);
   const isDefault = (token) => valueOf(token) === token.v;
   const pick = (id, value) => commit({ ...design, [id]: value });
 
   const changed = DESIGN_TOKENS.filter((token) => !isDefault(token)).length;
+  const overrideOf = (map) => {
+    const out = {};
+    for (const token of DESIGN_TOKENS) {
+      const value = map[token.id] === undefined ? token.v : map[token.id];
+      if (value !== token.v) out[token.id] = value;
+    }
+    return out;
+  };
+  const signatureOf = (map) => JSON.stringify(DESIGN_TOKENS.map((token) => (map[token.id] === undefined ? null : map[token.id])));
+  const activePreset = presets.find((row) => signatureOf(row.values) === signatureOf(overrideOf(design)))?.id ?? '';
+  const applyPreset = (row) => replace(row.values, t('set.designPresetDone', { name: row[lang] ?? row.id }));
   const q = query.trim().toLocaleLowerCase('tr');
   const visible = DESIGN_TOKENS.filter((token) => {
     if (!q) return token.g === group;
     return `${token[lang] ?? token.id} ${token.hint?.[lang] ?? ''}`.toLocaleLowerCase('tr').includes(q);
   });
 
-  const resetAll = () => {
-    const back = {};
-    for (const token of DESIGN_TOKENS) back[token.id] = token.v;
-    commit(back);
-    toast.success(t('set.designResetAllDone'));
-  };
+  const resetAll = () => replace({}, t('set.designResetAllDone'));
 
   /** Human-readable mirror of what the token currently means, so the row explains itself. */
   const readout = (token) => {
@@ -399,6 +446,47 @@ function DesignStudioCard() {
         </CardAction>
       </CardHeader>
       <CardContent className="grid gap-3">
+        {presets.length ? (
+          <div className="grid gap-2 rounded-xl bg-muted/20 p-2.5 ring-1 ring-border/45" data-design-presets>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[12px] font-medium">{t('set.designPresets')}</span>
+              <span className="text-[11px] text-muted-foreground">{t('set.designPresetHint')}</span>
+              <span className="ml-auto flex items-center gap-1">
+                <Button size="sm" variant="ghost" className="h-7 px-2 text-[11.5px]" onClick={() => runIO('export')} disabled={Boolean(busy)} data-design-export>
+                  <Icon name={busy === 'export' ? 'loader' : 'download'} size={13} className={busy === 'export' ? 'animate-spin' : undefined} />
+                  {t('set.designExport')}
+                </Button>
+                <Button size="sm" variant="ghost" className="h-7 px-2 text-[11.5px]" onClick={() => runIO('import')} disabled={Boolean(busy)} data-design-import>
+                  <Icon name={busy === 'import' ? 'loader' : 'upload'} size={13} className={busy === 'import' ? 'animate-spin' : undefined} />
+                  {t('set.designImport')}
+                </Button>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {presets.map((row) => {
+                const active = activePreset === row.id;
+                return (
+                  <button
+                    key={row.id}
+                    type="button"
+                    onClick={() => applyPreset(row)}
+                    data-design-preset={row.id}
+                    data-design-preset-active={active ? '1' : '0'}
+                    aria-pressed={active}
+                    className={cn(
+                      'rounded-lg px-2.5 py-1.5 text-[12px] ring-1 transition-colors',
+                      active
+                        ? 'bg-primary/15 text-primary ring-primary/40'
+                        : 'bg-muted/40 text-muted-foreground ring-border/50 hover:text-foreground hover:ring-border',
+                    )}
+                  >
+                    {row[lang] ?? row.id}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
         <div className="flex flex-wrap items-center gap-1">
           {DESIGN_GROUPS.map((item) => {
             const size = DESIGN_TOKENS.filter((token) => token.g === item.id).length;

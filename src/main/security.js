@@ -1505,10 +1505,62 @@ function rules() {
 /** The one scan at a time; a second request joins the first instead of starting another walk. */
 let running = null;
 
+/**
+ * "Since last scan" diff (1.2.0): compares two stored rows finding by finding. Only layers both
+ * scans actually ran (and neither failed) are compared, so a one-layer scan never reports every
+ * other layer's finding as resolved. Pure: reads nothing, writes nothing.
+ */
+function diffReports(previous, current) {
+  const findingsOf = (row) => (Array.isArray(row?.findings) ? row.findings : []);
+  const idOf = (row) => String(row?.key || signatureOf(row));
+  const doneLayers = (row) => new Set(
+    (Array.isArray(row?.layers) ? row.layers : [])
+      .filter((item) => item?.id && item.status !== 'failed')
+      .map((item) => item.id),
+  );
+  const prevLayers = previous ? doneLayers(previous) : new Set();
+  const currLayers = current ? doneLayers(current) : new Set();
+  const shared = new Set([...currLayers].filter((id) => prevLayers.has(id)));
+  const comparable = Boolean(previous?.at) && Boolean(current?.at) && shared.size > 0;
+  const base = {
+    comparable,
+    since: previous?.at ?? 0,
+    previousId: previous?.id ?? null,
+    latestId: current?.id ?? '',
+    layers: [...shared].sort(),
+    added: 0,
+    resolved: 0,
+    newKeys: [],
+    resolvedKeys: [],
+  };
+  if (!comparable) return base;
+  const scope = (row) => findingsOf(row).filter((item) => shared.has(item?.layer));
+  const prevRows = scope(previous);
+  const currRows = scope(current);
+  const prevIds = new Set(prevRows.map(idOf));
+  const currIds = new Set(currRows.map(idOf));
+  const fresh = currRows.filter((row) => !prevIds.has(idOf(row)));
+  const gone = prevRows.filter((row) => !currIds.has(idOf(row)));
+  return {
+    ...base,
+    added: fresh.length,
+    resolved: gone.length,
+    newKeys: fresh.slice(0, 60).map(idOf),
+    resolvedKeys: gone.slice(0, 60).map(idOf),
+  };
+}
+
+function diffOf(log) {
+  const list = Array.isArray(log) ? log : [];
+  return diffReports(list[1] ?? null, list[0] ?? null);
+}
+
 function status() {
   const data = store.get();
+  const log = data.securityLog ?? [];
   return {
-    last: data.securityLog?.[0] ?? null,
+    last: log[0] ?? null,
+    diff: diffOf(log),
     running: Boolean(running),
     layers: layerList(),
     catalogue: catalogueStats(),
@@ -1669,6 +1721,8 @@ module.exports = {
   verdictFor,
   signatureOf,
   shrink,
+  diffReports,
+  diffOf,
   postureState,
   expand,
   SIG,

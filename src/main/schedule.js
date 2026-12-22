@@ -23,10 +23,14 @@ const { execFile } = require('node:child_process');
 const { app } = require('electron');
 const store = require('./store');
 const cleaner = require('./cleaner');
+const disk = require('./disk');
+const lang = require('./lang');
 
 const TASK_NAME = 'NovusHaftalikTemizlik';
 const BACKUP_KEEP = 6;
 const LOG_KEEP = 10;
+/* 1.2.0: the weekly job's security pulse. Three fast layers only — the disk walk stays on demand. */
+const SCHEDULE_SCAN_LAYERS = ['posture', 'startup', 'hosts'];
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const DAY_LABELS = ['Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi', 'Pazar'];
 const REG_KEYS = [
@@ -307,6 +311,35 @@ function safeTargets(scan) {
     .filter((id) => (selftest ? id.startsWith('selftest-') : true));
 }
 
+/**
+ * 1.2.0: the weekly job's disk pulse — how full each fixed drive is. One CIM query (no folder
+ * walk), stored on the log row so the card can show a week-by-week trend. The switch gates it.
+ */
+async function captureDiskSnapshot() {
+  if (store.get().settings.diskSnapshot === false) return { skipped: true };
+  try {
+    const drives = await disk.listDrives();
+    const rows = (drives ?? []).slice(0, 4).map((drive) => ({
+      letter: drive.letter,
+      total: drive.total,
+      free: drive.free,
+      used: drive.used,
+      percent: drive.percent,
+    }));
+    if (!rows.length) return { ok: false, at: Date.now(), drives: [], total: 0, free: 0, error: 'Sabit disk bulunamadı.' };
+    return {
+      ok: true,
+      at: Date.now(),
+      drives: rows,
+      total: rows.reduce((sum, row) => sum + row.total, 0),
+      free: rows.reduce((sum, row) => sum + row.free, 0),
+      error: '',
+    };
+  } catch (err) {
+    return { ok: false, at: Date.now(), drives: [], total: 0, free: 0, error: String(err?.message || err).slice(0, 200) };
+  }
+}
+
 /** The weekly job: .reg backups first, then a cautious cleanup. Logged to scheduleLog. */
 async function runScheduled({ now = Date.now(), source = 'manual' } = {}) {
   let backups = { ok: false, dir: backupRoot(), files: [], count: 0, error: '' };
@@ -341,6 +374,59 @@ async function runScheduled({ now = Date.now(), source = 'manual' } = {}) {
     weekly = { file: '', bytes: 0, error: String(err?.message || err) };
   }
 
+  /* 1.2.0: every scheduled run also takes a quick security pulse — protection status, persistence
+     points and the hosts file. The deep disk walk stays a button on the Onar page, so the job keeps
+     its feet, and a failed scan is recorded without flipping `ok`. */
+  let scan = { ok: false, at: now, id: '', verdict: '', score: 0, total: 0, high: 0, medium: 0, low: 0, info: 0, added: 0, resolved: 0, comparable: false, layers: [], alerted: false, error: '' };
+  try {
+    const security = require('./security');
+    const res = await security.scan({ ids: SCHEDULE_SCAN_LAYERS });
+    if (res?.report) {
+      const diff = res.status?.diff ?? {};
+      const report = res.report;
+      scan = {
+        ok: true,
+        at: report.at ?? now,
+        id: report.id ?? '',
+        verdict: report.verdict ?? 'clean',
+        score: report.score ?? 0,
+        total: report.total ?? 0,
+        high: report.high ?? 0,
+        medium: report.medium ?? 0,
+        low: report.low ?? 0,
+        info: report.info ?? 0,
+        added: Number(diff.added) || 0,
+        resolved: Number(diff.resolved) || 0,
+        comparable: Boolean(diff.comparable),
+        layers: (report.layers ?? []).map((row) => row.id),
+        alerted: false,
+        error: '',
+      };
+      /* `info` rows are probes that could not answer; only real findings raise a notification. */
+      const real = scan.high + scan.medium + scan.low;
+      scan.alerted = real > 0;
+      if (scan.alerted && !isSelftest()) {
+        try {
+          require('./tray').notify(lang.t('sched.scan.notifyTitle'), lang.t('sched.scan.notifyBody', { count: real }));
+        } catch { /* a machine without a notification surface must never fail the job */ }
+      }
+    } else if (res?.error) {
+      scan.error = String(res.error).slice(0, 200);
+    }
+  } catch (err) {
+    scan.error = String(err?.message || err).slice(0, 200);
+  }
+
+  /* 1.2.0: a light disk pulse rides the same run — fixed-drive fullness, no folder walk. */
+  let diskPulse = { ok: false, at: now, drives: [], total: 0, free: 0, error: '' };
+  try {
+    const res = await captureDiskSnapshot();
+    if (res?.skipped) diskPulse = { ...diskPulse, skipped: true };
+    else if (res) diskPulse = res;
+  } catch (err) {
+    diskPulse.error = String(err?.message || err).slice(0, 200);
+  }
+
   const entry = {
     at: now,
     source,
@@ -354,6 +440,8 @@ async function runScheduled({ now = Date.now(), source = 'manual' } = {}) {
     // 0.8.0: the report is a bonus, so its failure is reported but does not flip `ok`.
     reportFile: weekly.file,
     reportError: weekly.error,
+    scan,
+    disk: diskPulse,
     error: clean.error || backups.error || '',
   };
   store.update((doc) => {
@@ -371,6 +459,7 @@ async function status() {
     log: store.get().scheduleLog ?? [],
     backupDir: backupRoot(),
     weeklyReport: store.get().settings.weeklyReport !== false,
+    diskSnapshot: store.get().settings.diskSnapshot !== false,
     reportDir: reportDir(),
   };
 }
@@ -389,6 +478,7 @@ module.exports = {
   DAYS,
   DAY_LABELS,
   REG_KEYS,
+  SCHEDULE_SCAN_LAYERS,
   backupRoot,
   validateSchedule,
   nextRunFor,
@@ -400,6 +490,7 @@ module.exports = {
   removeTask,
   exportRegBackups,
   exportWeeklyReport,
+  captureDiskSnapshot,
   reportDir,
   safeTargets,
   runScheduled,

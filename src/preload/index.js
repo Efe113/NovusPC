@@ -54,6 +54,9 @@ const bridge = {
     duplicate: (id) => ipcRenderer.invoke('tabs:duplicate', { id }),
     reorder: (ids) => ipcRenderer.invoke('tabs:reorder', { ids }),
     close: (id) => ipcRenderer.invoke('tabs:close', { id }),
+    /* 1.2.0: sabit sekme (şeridin solunda, kazayla kapanmaz) ve sekme başına sessize alma. */
+    setPinned: (id, pinned) => ipcRenderer.invoke('tabs:setPinned', { id, pinned }),
+    setMuted: (id, muted) => ipcRenderer.invoke('tabs:setMuted', { id, muted }),
     navigate: (url, id) => ipcRenderer.invoke('tabs:navigate', { url, id }),
     back: () => ipcRenderer.invoke('tabs:back'),
     forward: () => ipcRenderer.invoke('tabs:forward'),
@@ -73,6 +76,11 @@ const bridge = {
     reattachToMain: (id) => ipcRenderer.invoke('tabs:reattachToMain', { id }),
     /* 0.9.0: the keyboard-only tear-off path (Ctrl+Shift+D). */
     toggleDetach: () => ipcRenderer.invoke('tabs:toggleDetach'),
+    /* 1.2.0: Ctrl+F bul çubuğu. `find` taze oturum için `options.fresh`, adım için `forward` alır;
+       eşleşme sayısı `onFound` olayından gelir. */
+    find: (id, text, options) => ipcRenderer.invoke('tabs:find', { id, text, options }),
+    stopFind: (action) => ipcRenderer.invoke('tabs:stopFind', { action }),
+    onFound: on('tabs:found'),
     onChanged: on('tabs:changed'),
     onError: on('tabs:error'),
   },
@@ -186,6 +194,13 @@ const bridge = {
     diff: (payload = {}) => ipcRenderer.invoke('backup:diff', payload),
   },
 
+  /** Tasarım Stüdyosu profilleri (1.2.0): hazır profiller ve JSON profile dışa/içe aktarma. */
+  design: {
+    presets: () => ipcRenderer.invoke('design:presets'),
+    export: (file) => ipcRenderer.invoke('design:export', { file }),
+    import: (file) => ipcRenderer.invoke('design:import', { file }),
+  },
+
   report: {
     export: (file) => ipcRenderer.invoke('report:export', { file }),
     /* Silent weekly-style export into userData/reports (0.8.0). */
@@ -203,6 +218,9 @@ const bridge = {
     importList: (file) => ipcRenderer.invoke('adblock:importList', { file }),
     removeList: (file) => ipcRenderer.invoke('adblock:removeList', { file }),
     test: (url, pageUrl) => ipcRenderer.invoke('adblock:test', { url, pageUrl }),
+    /* Reklam engelleyici 2.0 (1.2.0): site başına izin listesi; tarayıcı araç çubuğu kullanır. */
+    allowHost: (host) => ipcRenderer.invoke('adblock:allowHost', { host }),
+    unallowHost: (host) => ipcRenderer.invoke('adblock:unallowHost', { host }),
   },
 
   /* Yerleşik ses yükseltici (1.1.0): genel anahtar, genel seviye ve sekme başına seviye. */
@@ -216,6 +234,21 @@ const bridge = {
     forgetHost: (host) => ipcRenderer.invoke('audio:forgetHost', { host }),
     read: (id) => ipcRenderer.invoke('audio:read', { id }),
     recheck: () => ipcRenderer.invoke('audio:recheck'),
+  },
+
+  /* İndirme yöneticisi (1.2.0): liste, duraklat/sürdür/iptal, aç/göster ve geçmişi temizle.
+     İlerleme `downloads:changed`, bitiş `downloads:done` kanalından gelir. */
+  downloads: {
+    list: () => ipcRenderer.invoke('downloads:list'),
+    pause: (id) => ipcRenderer.invoke('downloads:pause', { id }),
+    resume: (id) => ipcRenderer.invoke('downloads:resume', { id }),
+    cancel: (id) => ipcRenderer.invoke('downloads:cancel', { id }),
+    remove: (id) => ipcRenderer.invoke('downloads:remove', { id }),
+    clear: () => ipcRenderer.invoke('downloads:clear'),
+    open: (id) => ipcRenderer.invoke('downloads:open', { id }),
+    reveal: (id) => ipcRenderer.invoke('downloads:reveal', { id }),
+    onChanged: on('downloads:changed'),
+    onDone: on('downloads:done'),
   },
 
   /** Sistem tepsisi (0.8.0): tepside bekleme ayarı ve pencereyi tepsiye küçültme. */

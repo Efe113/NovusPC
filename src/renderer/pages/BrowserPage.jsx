@@ -7,6 +7,7 @@ import { cn } from '../lib/cn';
 import { useT } from '../lib/i18n';
 import { useOverlay, useOverlayCount } from '../lib/overlay';
 import { useFullscreen } from '../lib/fullscreen';
+import { fmtBytes, pct } from '../lib/format';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Badge } from '../components/ui/badge';
@@ -47,6 +48,30 @@ export default function BrowserPage() {
   const boostTimer = useRef(null);
   /* Id of the tab currently being dragged, which is what opens the tear-off drop zone. */
   const [dragTab, setDragTab] = useState(null);
+  /*
+   * İndirme yöneticisi (1.2.0): the list lives in main and reaches this page through
+   * `downloads:changed`; the panel is plain DOM over the native page, so it rides the same overlay
+   * counter as the tab menu and the view steps aside for as long as it is open.
+   */
+  const [downloads, setDownloads] = useState({ items: [], dir: '' });
+  const [dlOpen, setDlOpen] = useState(false);
+  const dlWrapRef = useRef(null);
+  /*
+   * Reklam engelleyici 2.0 (1.2.0): site başına izin listesi. Araç çubuğundaki kalkan, etkin sekmenin
+   * alan adının izinli olup olmadığını gösterir; liste main'de tutulur ve her yanıtın içinde gelir.
+   */
+  const [adblockInfo, setAdblockInfo] = useState({ enabled: true, allowlist: [] });
+  /*
+   * Bul sayfası (1.2.0): Ctrl+F çubuğu açar. Çubuk araç çubuğunun altında, gömülü görünümün
+   * dikdörtgeninin dışında DOM'da durur; vurgular sayfada görünür kalır, bu yüzden overlay
+   * sayacına gerek yoktur. Eşleşme sayısı main'den `tabs:found` ile gelir.
+   */
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [findResult, setFindResult] = useState({ current: 0, total: 0 });
+  const findInputRef = useRef(null);
+  const findReqRef = useRef(0);
+  const findTabRef = useRef(null);
   const hostRef = useRef(null);
   const lastBounds = useRef('');
   const editingRef = useRef(false);
@@ -64,9 +89,85 @@ export default function BrowserPage() {
   const layout = isTabLayout(settings.tabLayout) ? settings.tabLayout : 'pills';
   const tabs = snapshot.tabs ?? [];
   const active = tabs.find((tab) => tab.id === snapshot.activeId);
+  /* Kalkan yalnızca http(s) sayfasında görünür; about:blank ya da iç sayfalarda bir site yoktur. */
+  const activeHost = (() => {
+    const url = active?.url ?? '';
+    if (!/^https?:\/\//i.test(url)) return '';
+    try { return new URL(url).hostname.toLowerCase(); } catch { return ''; }
+  })();
+  const siteAllowed = Boolean(activeHost) && adblockInfo.allowlist.some((entry) => activeHost === entry || activeHost.endsWith(`.${entry}`));
 
   const readBoost = useCallback(() => {
     api.audio.status().then(setBoost).catch(() => {});
+  }, []);
+
+  const readDownloads = useCallback(() => {
+    api.downloads.list().then((next) => { if (next) setDownloads(next); }).catch(() => {});
+  }, []);
+
+  const readAdblock = useCallback(() => {
+    api.adblock.status().then((info) => {
+      if (info?.allowlist) setAdblockInfo({ enabled: Boolean(info.enabled), allowlist: info.allowlist });
+    }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    readDownloads();
+    const offChanged = api.downloads.onChanged((next) => { if (next) setDownloads(next); });
+    const offDone = api.downloads.onDone((info) => {
+      if (info?.state === 'completed') toast.success(t('dl.doneToast', { name: info.filename }));
+      else if (info?.state === 'interrupted') toast.error(t('dl.failedToast', { name: info.filename }));
+    });
+    return () => {
+      offChanged?.();
+      offDone?.();
+    };
+  }, [readDownloads, t]);
+
+  /* İzin listesi main'de tutulur; sayfa açılınca bir kez okunur, sonraki her değişiklik yanıtla gelir. */
+  useEffect(readAdblock, [readAdblock]);
+
+  /* Site kalkanı (1.2.0): izin listesini çevirir ve sayfayı tazeler, böylece değişiklik bir sonraki
+     yüklemede değil hemen görünür olur. */
+  const toggleSiteBlock = async () => {
+    if (!activeHost) return;
+    const res = siteAllowed
+      ? await api.adblock.unallowHost(activeHost).catch(() => null)
+      : await api.adblock.allowHost(activeHost).catch(() => null);
+    if (!res) return;
+    if (res.error) {
+      toast.error(res.error);
+      return;
+    }
+    if (res.allowlist) setAdblockInfo({ enabled: Boolean(res.enabled), allowlist: res.allowlist });
+    api.tabs.reload().catch(() => {});
+  };
+
+  const pushFind = useCallback(async (text, options = {}) => {
+    const id = snapshot.activeId;
+    if (id == null) return null;
+    if (!text) {
+      findReqRef.current = 0;
+      setFindResult({ current: 0, total: 0 });
+      return api.tabs.stopFind('clearSelection').catch(() => null);
+    }
+    if (options.fresh) {
+      /* Yeni sorguda eski sayı ekranda kalmasın; sonuç gelene kadar “eşleşme yok” görünür. */
+      findReqRef.current = 0;
+      setFindResult({ current: 0, total: 0 });
+    }
+    const res = await api.tabs.find(id, text, options).catch(() => null);
+    if (res?.requestId) findReqRef.current = res.requestId;
+    return res;
+  }, [snapshot.activeId]);
+
+  /* Bul sayfası sonucu main'den `tabs:found` ile gelir; eski bir isteğin geç kalan yanıtı sayacı bozmasın. */
+  useEffect(() => {
+    const offFound = api.tabs.onFound((info) => {
+      if (!info || info.requestId !== findReqRef.current) return;
+      setFindResult({ current: info.activeMatchOrdinal || 0, total: info.matches || 0 });
+    });
+    return () => offFound?.();
   }, []);
 
   useEffect(() => {
@@ -220,6 +321,66 @@ export default function BrowserPage() {
     return () => window.removeEventListener('keydown', onKey);
   }, [cycle, tabs]);
 
+  /* Bul sayfası (1.2.0): Ctrl+F çubuğu açar ya da odağı ona geri verir. */
+  useEffect(() => {
+    const onKey = (event) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f') {
+        if (!active) return;
+        event.preventDefault();
+        setFindOpen(true);
+        const input = findInputRef.current;
+        if (input) {
+          input.focus();
+          input.select();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [active]);
+
+  const closeFind = useCallback(() => {
+    setFindOpen(false);
+    setFindResult({ current: 0, total: 0 });
+    findReqRef.current = 0;
+    api.tabs.stopFind('clearSelection').catch(() => {});
+  }, []);
+
+  const stepFind = useCallback((forward) => {
+    if (!findQuery) return;
+    pushFind(findQuery, { fresh: false, forward });
+  }, [findQuery, pushFind]);
+
+  /* Çubuk açılınca girdi odaklanır; elde önceki bir sorgu varsa hemen aranır. */
+  useEffect(() => {
+    if (!findOpen) return;
+    const input = findInputRef.current;
+    if (input) {
+      input.focus();
+      input.select();
+    }
+    if (findQuery) pushFind(findQuery, { fresh: true });
+  }, [findOpen]);
+
+  /* Sekme değişince açık çubuk yeni sayfada aynı sorguyu baştan arar; sayaç önceki sayfadan kalmaz. */
+  useEffect(() => {
+    const previous = findTabRef.current;
+    findTabRef.current = snapshot.activeId;
+    if (previous === snapshot.activeId || !findOpen) return;
+    if (snapshot.activeId == null) {
+      findReqRef.current = 0;
+      setFindResult({ current: 0, total: 0 });
+      return;
+    }
+    if (findQuery) pushFind(findQuery, { fresh: true });
+    else setFindResult({ current: 0, total: 0 });
+  }, [snapshot.activeId, findOpen, findQuery, pushFind]);
+
+  /* Sayfadan çıkınca vurgu asılı kalmasın. */
+  useEffect(() => () => {
+    api.tabs.stopFind('clearSelection').catch(() => {});
+  }, []);
+
   const act = async (action) => {
     switch (action) {
       case 'new': {
@@ -265,6 +426,8 @@ export default function BrowserPage() {
     const from = ids.indexOf(fromId);
     const to = ids.indexOf(toId);
     if (from === -1 || to === -1 || from === to) return;
+    /* Sabit sekmeler sol grupta kalır (1.2.0): sürükleme gruplar arasında taşıyamaz. */
+    if (Boolean(tabs[from]?.pinned) !== Boolean(tabs[to]?.pinned)) return;
     const next = [...ids];
     next.splice(from, 1);
     next.splice(to, 0, fromId);
@@ -293,15 +456,45 @@ export default function BrowserPage() {
   }, [menu]);
   useOverlay(Boolean(menu) || dragTab != null, 'tab-menu');
 
+  /* The downloads popover closes on an outside press or Escape, like the tab menu. */
+  useEffect(() => {
+    if (!dlOpen) return undefined;
+    const onPointer = (event) => {
+      if (dlWrapRef.current && !dlWrapRef.current.contains(event.target)) setDlOpen(false);
+    };
+    const onKey = (event) => { if (event.key === 'Escape') setDlOpen(false); };
+    window.addEventListener('pointerdown', onPointer);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onPointer);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [dlOpen]);
+  useOverlay(dlOpen, 'downloads');
+
+  const dlItems = downloads.items ?? [];
+  const dlLive = dlItems.filter((item) => item.state === 'progressing' || item.state === 'paused' || item.state === 'interrupted').length;
+  const dlDone = dlItems.length - dlLive;
+
+  /** Every download command answers with the fresh list (or an error); one path keeps the panel in step. */
+  const dlAction = async (method, value) => {
+    const res = await api.downloads[method](value).catch(() => null);
+    if (res?.error) toast.error(res.error);
+    else if (res?.items) setDownloads(res);
+    return res;
+  };
+
   const openMenu = (event, tab) => {
     event.preventDefault();
     event.stopPropagation();
     setMenu({
       x: Math.min(event.clientX, window.innerWidth - 230),
-      y: Math.min(event.clientY, window.innerHeight - 260),
+      y: Math.min(event.clientY, window.innerHeight - 320),
       id: tab.id,
       url: tab.url,
       detached: Boolean(tab.detached),
+      pinned: Boolean(tab.pinned),
+      muted: Boolean(tab.muted),
     });
   };
 
@@ -351,11 +544,24 @@ export default function BrowserPage() {
       case 'reattach':
         await reattachTab(target);
         break;
+      case 'pin':
+        await api.tabs.setPinned(target, true);
+        break;
+      case 'unpin':
+        await api.tabs.setPinned(target, false);
+        break;
+      case 'mute':
+        await api.tabs.setMuted(target, true);
+        break;
+      case 'unmute':
+        await api.tabs.setMuted(target, false);
+        break;
       case 'close':
         await api.tabs.close(target);
         break;
       case 'close-others': {
-        for (const tab of tabs.filter((x) => x.id !== target)) await api.tabs.close(tab.id);
+        /* Sabit sekmeler "diğerleri" arasında kapatılmaz (1.2.0). */
+        for (const tab of tabs.filter((x) => x.id !== target && !x.pinned)) await api.tabs.close(tab.id);
         break;
       }
       default:
@@ -375,7 +581,200 @@ export default function BrowserPage() {
     onMove: moveTab,
     onContext: openMenu,
     onDrag: setDragTab,
+    /* 1.2.0: sabit sekme ve sekme başına sessize alma şeritten de yönetilir. */
+    onPin: (id, pinned) => api.tabs.setPinned(id, pinned),
+    onMute: (id, muted) => api.tabs.setMuted(id, muted),
   };
+
+  const dlPanel = dlOpen ? (
+    <div
+      data-downloads-panel
+      className="absolute right-0 top-[calc(100%+6px)] z-50 w-[380px] overflow-hidden rounded-xl bg-popover shadow-xl ring-1 ring-border/70"
+      onPointerDown={(event) => event.stopPropagation()}
+    >
+      <div className="flex items-center gap-2 border-b border-border/60 px-3 py-2">
+        <Icon name="download" size={14} className="text-muted-foreground" />
+        <span className="text-[13px] font-medium">{t('dl.title')}</span>
+        {dlLive > 0 ? <Badge variant="default" data-downloads-count>{t('dl.active', { count: dlLive })}</Badge> : null}
+        <Button
+          size="sm"
+          variant="ghost"
+          className="ml-auto h-7 px-2 text-[12px]"
+          onClick={() => dlAction('clear')}
+          disabled={dlDone === 0}
+          data-download-clear
+        >
+          {t('dl.clear')}
+        </Button>
+      </div>
+      {dlItems.length ? (
+        <div className="max-h-[340px] overflow-y-auto p-1.5">
+          {dlItems.map((item) => {
+            const live = item.state === 'progressing' || item.state === 'paused' || item.state === 'interrupted';
+            const percent = item.totalBytes > 0 ? pct(item.receivedBytes, item.totalBytes) : 0;
+            return (
+              <div
+                key={item.id}
+                data-download-row
+                data-download-id={item.id}
+                data-download-state={item.state}
+                className="rounded-lg px-2 py-1.5 hover:bg-accent/40"
+              >
+                <div className="flex items-center gap-2">
+                  <Icon
+                    name={item.state === 'completed' ? 'file-text' : item.state === 'cancelled' ? 'close' : item.state === 'interrupted' ? 'alert' : 'download'}
+                    size={14}
+                    className="shrink-0 text-muted-foreground"
+                  />
+                  <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium" title={item.savePath}>{item.filename}</span>
+                  <span className="shrink-0 text-[11px] text-muted-foreground" data-download-state-label>{t(`dl.state.${item.state}`)}</span>
+                </div>
+                {live ? (
+                  <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="h-full rounded-full brand-gradient transition-[width] duration-200"
+                      style={{ width: `${item.state === 'progressing' ? Math.max(percent, 2) : percent}%` }}
+                    />
+                  </div>
+                ) : null}
+                <div className="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground">
+                  <span className="tabular-nums" data-download-size>
+                    {item.totalBytes > 0
+                      ? t('dl.size', { received: fmtBytes(item.receivedBytes), total: fmtBytes(item.totalBytes) })
+                      : t('dl.sizeUnknown', { received: fmtBytes(item.receivedBytes) })}
+                  </span>
+                  {item.state === 'progressing' && item.speed > 0 ? (
+                    <span className="tabular-nums" data-download-speed>{t('dl.speed', { speed: fmtBytes(item.speed) })}</span>
+                  ) : null}
+                  {item.state === 'progressing' && percent > 0 ? <span className="tabular-nums">{percent}%</span> : null}
+                  <span className="ml-auto flex items-center gap-0.5">
+                    {item.state === 'progressing' ? (
+                      <Button size="icon-sm" variant="ghost" className="size-6 rounded-md" onClick={() => dlAction('pause', item.id)} aria-label={t('dl.pause')} title={t('dl.pause')} data-download-pause>
+                        <Icon name="pause" size={13} />
+                      </Button>
+                    ) : null}
+                    {item.state === 'paused' ? (
+                      <Button size="icon-sm" variant="ghost" className="size-6 rounded-md" onClick={() => dlAction('resume', item.id)} aria-label={t('dl.resume')} title={t('dl.resume')} data-download-resume>
+                        <Icon name="play" size={13} />
+                      </Button>
+                    ) : null}
+                    {live ? (
+                      <Button size="icon-sm" variant="ghost" className="size-6 rounded-md" onClick={() => dlAction('cancel', item.id)} aria-label={t('dl.cancel')} title={t('dl.cancel')} data-download-cancel>
+                        <Icon name="close" size={13} />
+                      </Button>
+                    ) : null}
+                    {item.state === 'completed' ? (
+                      <>
+                        <Button size="icon-sm" variant="ghost" className="size-6 rounded-md" onClick={() => dlAction('open', item.id)} aria-label={t('dl.open')} title={t('dl.open')} data-download-open>
+                          <Icon name="external" size={13} />
+                        </Button>
+                        <Button size="icon-sm" variant="ghost" className="size-6 rounded-md" onClick={() => dlAction('reveal', item.id)} aria-label={t('dl.reveal')} title={t('dl.reveal')} data-download-reveal>
+                          <Icon name="folder" size={13} />
+                        </Button>
+                      </>
+                    ) : null}
+                    {!live ? (
+                      <Button size="icon-sm" variant="ghost" className="size-6 rounded-md" onClick={() => dlAction('remove', item.id)} aria-label={t('dl.remove')} title={t('dl.remove')} data-download-remove>
+                        <Icon name="trash" size={13} />
+                      </Button>
+                    ) : null}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="px-4 py-6 text-center" data-downloads-empty>
+          <Icon name="download" size={20} className="mx-auto mb-2 text-muted-foreground/70" />
+          <div className="text-[13px] text-foreground">{t('dl.empty')}</div>
+          <div className="mt-1 text-[11.5px] text-muted-foreground">{t('dl.emptyHint')}</div>
+        </div>
+      )}
+      {downloads.dir ? (
+        <div className="truncate border-t border-border/60 px-3 py-1.5 text-[11px] text-muted-foreground" title={downloads.dir} data-downloads-dir>
+          {t('dl.dirHint', { dir: downloads.dir })}
+        </div>
+      ) : null}
+    </div>
+  ) : null;
+
+  /* Bul sayfası (1.2.0): araç çubuğunun altındaki ince şerit. Gömülü görünümün dışında kaldığı için
+     overlay sayacına ihtiyaç duymaz — sayfa ve vurgular açık kalır. */
+  const findBar = findOpen ? (
+    <div data-find-bar className="flex shrink-0 items-center gap-1.5 rounded-lg bg-card/70 px-2 py-1 ring-1 ring-border/60">
+      <Icon name="search" size={14} className="ml-1 shrink-0 text-muted-foreground" />
+      <Input
+        ref={findInputRef}
+        value={findQuery}
+        onChange={(event) => {
+          const next = event.target.value;
+          setFindQuery(next);
+          pushFind(next, { fresh: true });
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            stepFind(!event.shiftKey);
+          } else if (event.key === 'Escape') {
+            event.preventDefault();
+            closeFind();
+          }
+        }}
+        placeholder={t('find.placeholder')}
+        aria-label={t('find.aria')}
+        className="h-7 w-56 text-[12.5px]"
+        data-find-input
+      />
+      <span
+        data-find-count
+        className={cn(
+          'min-w-[62px] shrink-0 text-center font-mono text-[11px] tabular-nums',
+          findQuery && !findResult.total ? 'text-destructive' : 'text-muted-foreground',
+        )}
+        aria-live="polite"
+      >
+        {findQuery ? (findResult.total ? t('find.count', { current: findResult.current, total: findResult.total }) : t('find.none')) : ''}
+      </span>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        className="size-6 rounded-md"
+        onClick={() => stepFind(false)}
+        onMouseDown={(event) => event.preventDefault()}
+        disabled={!findResult.total}
+        aria-label={t('find.prev')}
+        title={t('find.prev')}
+        data-find-prev
+      >
+        <Icon name="chevron-up" size={13} />
+      </Button>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        className="size-6 rounded-md"
+        onClick={() => stepFind(true)}
+        onMouseDown={(event) => event.preventDefault()}
+        disabled={!findResult.total}
+        aria-label={t('find.next')}
+        title={t('find.next')}
+        data-find-next
+      >
+        <Icon name="chevron-down" size={13} />
+      </Button>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        className="size-6 rounded-md"
+        onClick={closeFind}
+        aria-label={t('find.close')}
+        title={t('find.close')}
+        data-find-close
+      >
+        <Icon name="close" size={13} />
+      </Button>
+    </div>
+  ) : null;
 
   const toolbar = (
     <div
@@ -423,6 +822,52 @@ export default function BrowserPage() {
           +
         </Button>
       </div>
+      {/* Sekme başına sessize alma (1.2.0): etkin sekmenin sesi bu düğmeden kapatılır. */}
+      {active ? (
+        <Tooltip content={active.muted ? t('tab.unmute') : t('tab.mute')}>
+          <Button
+            size="icon-sm"
+            variant={active.muted ? 'brand' : 'ghost'}
+            onClick={() => api.tabs.setMuted(active.id, !active.muted)}
+            aria-label={active.muted ? t('tab.unmute') : t('tab.mute')}
+            data-tab-mute-toggle
+            data-muted={active.muted ? '1' : '0'}
+          >
+            <Icon name={active.muted ? 'volume-x' : 'volume'} size={15} />
+          </Button>
+        </Tooltip>
+      ) : null}
+      {/* Reklam engelleyici 2.0 (1.2.0): etkin sitenin kalkanı ve bu sekmede engellenen istek sayısı. */}
+      {active && activeHost ? (
+        <div
+          className="flex shrink-0 items-center gap-1"
+          data-adblock-site
+          data-site-host={activeHost}
+          data-site-allowed={siteAllowed ? '1' : '0'}
+        >
+          <Tooltip content={siteAllowed ? t('brw.blockSiteOff') : t('brw.blockSiteOn')}>
+            <Button
+              size="icon-sm"
+              variant={siteAllowed ? 'outline' : 'ghost'}
+              onClick={toggleSiteBlock}
+              aria-label={siteAllowed ? t('brw.blockSiteOff') : t('brw.blockSiteOn')}
+              data-adblock-toggle
+            >
+              <Icon name={siteAllowed ? 'shield-x' : 'shield'} size={15} />
+            </Button>
+          </Tooltip>
+          {Number(active.blocked) > 0 ? (
+            <span
+              className="tabular-nums text-[11.5px] font-medium text-muted-foreground"
+              data-tab-blocked={active.blocked}
+              title={t('brw.blockCount', { count: active.blocked })}
+              aria-label={t('brw.blockCountAria')}
+            >
+              {active.blocked}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       {/*
         Ses yükseltici (1.1.0): the per-tab knob, next to the zoom pair. It lives in the chrome rather than
         in a popover on purpose — the native page paints above every DOM element, so only AppShell may
@@ -464,6 +909,32 @@ export default function BrowserPage() {
           ) : null}
         </div>
       ) : null}
+      {/* İndirme yöneticisi (1.2.0): badge + panel; panel açıkken sayfa overlay sayacıyla kenara alınır. */}
+      <div className="relative shrink-0" ref={dlWrapRef}>
+        <Tooltip content={t('dl.toggleAria')}>
+          <Button
+            size="icon-sm"
+            variant={dlOpen ? 'brand' : 'ghost'}
+            onClick={() => {
+              setDlOpen((open) => !open);
+              readDownloads();
+            }}
+            aria-label={t('dl.toggleAria')}
+            data-downloads-toggle
+          >
+            <Icon name="download" size={15} />
+          </Button>
+        </Tooltip>
+        {dlLive > 0 ? (
+          <span
+            data-downloads-active
+            className="pointer-events-none absolute -right-1 -top-1 grid h-3.5 min-w-3.5 place-items-center rounded-full bg-primary px-0.5 text-[9px] font-semibold leading-none text-primary-foreground"
+          >
+            {dlLive}
+          </span>
+        ) : null}
+        {dlPanel}
+      </div>
     </div>
   );
 
@@ -560,6 +1031,9 @@ export default function BrowserPage() {
   /* The right-click menu is a fixed-position DOM panel. It sits above the native
      view because opening it registered with the overlay counter (view detached). */
   const detachedTarget = Boolean(menu?.detached);
+  const menuTab = menu ? tabs.find((tab) => tab.id === menu.id) : null;
+  const menuPinned = Boolean(menuTab?.pinned ?? menu?.pinned);
+  const menuMuted = Boolean(menuTab?.muted ?? menu?.muted);
   const menuItems = [
     { id: 'activate', label: detachedTarget ? t('brw.menuFocusDetached') : t('brw.menuActivate'), icon: 'window' },
     { id: 'duplicate', label: t('brw.menuDuplicate'), icon: 'copy' },
@@ -569,7 +1043,14 @@ export default function BrowserPage() {
       ? { id: 'reattach', label: t('brw.menuReattach'), icon: 'shrink' }
       : { id: 'detach', label: t('brw.menuDetach'), icon: 'external' },
     { id: 'sep', label: '', icon: '' },
-    { id: 'close', label: t('brw.menuClose'), icon: 'close' },
+    menuPinned
+      ? { id: 'unpin', label: t('tab.unpin'), icon: 'pin' }
+      : { id: 'pin', label: t('tab.pin'), icon: 'pin' },
+    menuMuted
+      ? { id: 'unmute', label: t('tab.unmute'), icon: 'volume-x' }
+      : { id: 'mute', label: t('tab.mute'), icon: 'volume' },
+    { id: 'sep', label: '', icon: '' },
+    ...(menuPinned ? [] : [{ id: 'close', label: t('brw.menuClose'), icon: 'close' }]),
     { id: 'close-others', label: t('brw.menuCloseOthers'), icon: 'minimize' },
   ];
   const menuLayer = menu ? (
@@ -586,6 +1067,7 @@ export default function BrowserPage() {
         <button
           key={item.id}
           type="button"
+          data-menu-action={item.id}
           onClick={() => menuAction(item.id)}
           className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-foreground hover:bg-accent hover:text-accent-foreground"
         >
@@ -610,6 +1092,7 @@ export default function BrowserPage() {
             {toolbar}
             {controls}
           </div>
+          {findBar}
           {host}
           <FooterHint active={active} layout={layout} />
         </div>
@@ -628,6 +1111,7 @@ export default function BrowserPage() {
         {controls}
       </div>
       {toolbar}
+      {findBar}
       {host}
       <FooterHint active={active} layout={layout} />
       {menuLayer}

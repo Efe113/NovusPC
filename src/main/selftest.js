@@ -13,7 +13,7 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const vm = require('node:vm');
 const { spawn } = require('node:child_process');
-const { app, BrowserWindow, Menu, screen } = require('electron');
+const { app, BrowserWindow, Menu, screen, session } = require('electron');
 const links = require('./links');
 const store = require('./store');
 const cleaner = require('./cleaner');
@@ -38,6 +38,7 @@ const lang = require('./lang');
 const design = require('./design');
 const adblock = require('./adblock');
 const audio = require('./audio');
+const downloads = require('./downloads');
 const boost = require('./boost');
 const repair = require('./repair');
 const security = require('./security');
@@ -1090,6 +1091,26 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       assert.equal(log[0]?.source, 'manual');
       assert.equal(log[0]?.at, run.at);
       assert.equal(log[0]?.backupCount, run.backupCount);
+      /* 1.2.0: the same run also takes a quick security pulse and files its summary in the row. */
+      assert.deepEqual(schedule.SCHEDULE_SCAN_LAYERS.slice().sort(), ['hosts', 'posture', 'startup'], 'zamanlanmış tarama katmanları değişmiş');
+      const pulse = run.scan ?? {};
+      assert.equal(pulse.ok, true, `zamanlanmış güvenlik nabzı çalışmadı: ${pulse.error}`);
+      assert.ok(['clean', 'caution', 'risk', 'severe'].includes(pulse.verdict), `nabız kararı geçersiz: ${pulse.verdict}`);
+      assert.deepEqual(pulse.layers, schedule.SCHEDULE_SCAN_LAYERS, `nabız katmanları uyuşmuyor: ${pulse.layers}`);
+      assert.equal(pulse.total, pulse.high + pulse.medium + pulse.low + pulse.info, 'nabız sayaçları tutarsız');
+      assert.equal(pulse.alerted, pulse.high + pulse.medium + pulse.low > 0, 'uyarı bayrağı bulgu sayısıyla uyuşmuyor');
+      assert.ok(/^scan-\d+$/.test(pulse.id), `tarama kimliği biçimsiz: ${pulse.id}`);
+      assert.equal(log[0]?.scan?.ok, true, 'tarama özeti günlük satırına işlenmedi');
+      assert.equal(log[0]?.scan?.id, pulse.id, 'günlükteki tarama kimliği yanıtla uyuşmuyor');
+      /* 1.2.0: the same run also files a disk pulse — fixed-drive fullness, no folder walk. */
+      const diskPulse = run.disk ?? {};
+      assert.equal(diskPulse.ok, true, `haftalık disk anlık görüntüsü alınamadı: ${diskPulse.error}`);
+      assert.ok(Array.isArray(diskPulse.drives) && diskPulse.drives.length >= 1, 'disk anlık görüntüsü sürücü içermiyor');
+      assert.ok(diskPulse.drives.every((d) => /^[A-Z]:$/.test(d.letter) && d.total > 0 && d.free >= 0 && d.percent >= 0 && d.percent <= 100), 'disk satırı geçersiz');
+      assert.equal(diskPulse.total, diskPulse.drives.reduce((sum, d) => sum + d.total, 0), 'disk toplamı tutmuyor');
+      assert.equal(diskPulse.free, diskPulse.drives.reduce((sum, d) => sum + d.free, 0), 'disk boş toplamı tutmuyor');
+      assert.equal(log[0]?.disk?.ok, true, 'disk özeti günlük satırına işlenmedi');
+      assert.ok(JSON.stringify(log[0]).length < 4000, 'zamanlanmış günlük satırı taramayla şişti');
       assert.ok(foreign.every((dir) => fs.existsSync(dir)), 'budama yabancı klasörü sildi');
 
       /* ---- 0.8.0: the same run also exports the weekly system report ---- */
@@ -1117,6 +1138,21 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         assert.equal(st.reportDir, reportRoot, 'schedule:status rapor klasörünü bildirmiyor');
       } finally {
         store.setSettings({ weeklyReport: prevWeekly !== false });
+      }
+
+      /* The disk pulse switch gates the snapshot the same way. */
+      const prevDiskSnap = store.get().settings.diskSnapshot;
+      try {
+        store.setSettings({ diskSnapshot: false });
+        assert.equal((await schedule.captureDiskSnapshot()).skipped, true, 'kapalı disk anlık görüntüsü yine de alındı');
+        store.setSettings({ diskSnapshot: true });
+        const pulse = await schedule.captureDiskSnapshot();
+        assert.equal(pulse.ok, true, `açık disk anlık görüntüsü alınamadı: ${pulse.error}`);
+        assert.ok(pulse.drives.length >= 1, 'disk anlık görüntüsü sürücü içermiyor');
+        const st = await schedule.status();
+        assert.equal(st.diskSnapshot, true, 'schedule:status disk anlık görüntüsünü bildirmiyor');
+      } finally {
+        store.setSettings({ diskSnapshot: prevDiskSnap !== false });
       }
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
@@ -1571,6 +1607,39 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
     store.loaded = false;
     assert.deepEqual(store.load().settings.design, {}, 'bozuk profil filitreden geçmedi');
     store.setSettings({ design: previous });
+
+    /* 1.2.0: the curated presets and profile exchange. Presets are data through the same sanitiser:
+       every listed value has to survive it unchanged, or the card and the store would disagree. */
+    const presetRows = design.presets();
+    assert.ok(presetRows.length >= 4 && presetRows.length <= 6, `profil sayısı 4-6 değil: ${presetRows.length}`);
+    assert.equal(new Set(presetRows.map((row) => row.id)).size, presetRows.length, 'profil kimlikleri yineleniyor');
+    for (const row of presetRows) {
+      assert.ok(row.tr && row.en, `profil adı iki dilli değil: ${row.id}`);
+      assert.ok(Object.keys(row.values).length >= 3, `profil boş kaldı: ${row.id}`);
+      for (const id of Object.keys(row.values)) assert.ok(design.BY_ID.has(id), `profilde bilinmeyen token: ${row.id}/${id}`);
+      assert.deepEqual(design.sanitize(row.values), row.values, `profil değeri süzgeçten değişerek geçti: ${row.id}`);
+    }
+    assert.deepEqual(design.preset('midnight'), presetRows.find((row) => row.id === 'midnight').values, 'tek profil getirilemedi');
+    assert.equal(design.preset('nope'), null, 'olmayan profil döndü');
+    const presetCopy = design.preset('midnight');
+    presetCopy.accent = '#000000';
+    assert.equal(design.preset('midnight').accent, '#8ea2ff', 'profil değerleri paylaşılan kopyayla bozuldu');
+
+    const exported = design.exportProfile({ accent: '#ffb347', radius: 1, bogus: 9 });
+    assert.equal(exported.format, design.PROFILE_FORMAT, 'dışa aktarma biçimi yok');
+    assert.equal(exported.design.accent, '#ffb347');
+    assert.equal(exported.design.textScale, 100, 'dışa aktarma çözülmüş tabloyu taşımıyor');
+    const roundTrip = design.importProfile(JSON.stringify(exported));
+    assert.equal(roundTrip.ok, true, 'dışa aktarılan profil geri alınamadı');
+    assert.deepEqual(roundTrip.design, { accent: '#ffb347', radius: 1 }, 'gidiş-dönüş tasarımı değiştirdi');
+    assert.equal(roundTrip.rejected, 0, 'temiz profil satır düşürdü');
+    assert.deepEqual(design.importProfile('nope'), { ok: false, error: 'json' }, 'bozuk JSON ayıklanmadı');
+    assert.deepEqual(design.importProfile({ format: 'other', design: {} }), { ok: false, error: 'format' }, 'yabancı dosya kabul edildi');
+    assert.deepEqual(design.importProfile({ format: design.PROFILE_FORMAT, design: [] }), { ok: false, error: 'format' }, 'dizi tasarım kabul edildi');
+    const dirty = design.importProfile({ format: design.PROFILE_FORMAT, design: { accent: 'red}body{', radius: 9, bogus: 1, bgMode: 'kaka' } });
+    assert.equal(dirty.ok, true, 'geçerli zarf reddedildi');
+    assert.deepEqual(dirty.design, { radius: 1.4 }, 'bozuk satırlar süzülmedi');
+    assert.equal(dirty.rejected, 3, `reddedilen satır sayısı yanlış: ${dirty.rejected}`);
   });
 
   /* 1.1.0: yerleşik reklam engelleyici. Everything below is offline — `match()` and `inspect()` are the
@@ -1984,6 +2053,52 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
   });
 
   /*
+    1.2.0: the restore point offered for the four high-risk repairs. The helpers are pure, the
+    harness refuses before anything could touch System Restore, and the report row carries the
+    checkpoint outcome next to the risk it belongs to.
+  */
+  await check('repair checkpoint: ascii description, guarded run and report fields', async () => {
+    const previousLog = store.get().repairLog ?? [];
+    try {
+      assert.equal(repair.checkpointDescription(''), 'Novus repair checkpoint', 'boş başlık varsayılan açıklamayı bozdu');
+      const desc = repair.checkpointDescription("Sistem Onarımı: 'ağ' sıfırlama");
+      assert.ok(desc.startsWith('Novus repair checkpoint - '), `açıklama öneki yok: ${desc}`);
+      assert.match(desc, /^[\x20-\x7E]+$/, `açıklama ASCII değil: ${desc}`);
+      assert.ok(/Sistem Onarimi/.test(desc) && /sifirlama/.test(desc), `Türkçe harfler sadeleşmedi: ${desc}`);
+      assert.ok(repair.checkpointDescription('x'.repeat(300)).length <= 106, 'açıklama sınırlanmadı');
+
+      const script = repair.checkpointScript("Ali'nin noktası");
+      assert.ok(script.includes('Checkpoint-Computer'), 'betik Checkpoint-Computer çağırmıyor');
+      assert.ok(script.includes("'MODIFY_SETTINGS'"), 'betik geri yükleme türünü taşımıyor');
+      assert.ok(script.includes("'Ali''nin noktası'"), `tek tırnak kaçırılmadı: ${script}`);
+
+      const point = await repair.checkpoint({ title: 'Deneme' });
+      assert.equal(point.ok, false, 'deneme modunda geri yükleme noktası oluşturuldu');
+      assert.equal(point.reason, 'harness', `deneme modu gerekçesi yanlış: ${point.reason}`);
+
+      const high = repair.CATALOG.repairs.find((row) => row.risk === 'high');
+      assert.ok(high, 'riskli onarım satırı kalmadı');
+      assert.ok(repair.CATALOG.repairs.filter((row) => row.risk === 'high').length >= 4, 'riskli satır sayısı azaldı');
+
+      const refused = await repair.run({ id: high.id, confirm: true, ack: true, checkpoint: true });
+      assert.equal(refused.reason, 'harness', `riskli satır deneme modunda geçti: ${refused.reason}`);
+      assert.equal(refused.report.checkpoint, null, 'reddedilen satır geri yükleme noktası yazdı');
+      assert.equal(refused.report.risk, 'high', 'ret satırı risk seviyesini taşımıyor');
+
+      const done = repair.summarise(high.id, { status: 'done', code: 0, checkpoint: { ok: true, reason: null, at: 1, description: 'Novus repair checkpoint - x', error: '' } }, Date.now() - 5);
+      assert.equal(done.risk, 'high', 'rapor risk seviyesini taşımıyor');
+      assert.equal(done.checkpoint?.ok, true, 'rapor geri yükleme noktasını taşımıyor');
+      const plain = repair.summarise('hosts-check', { status: 'done', code: 0 }, Date.now());
+      assert.equal(plain.checkpoint, null, 'noktasız rapor checkpoint alanı uydurdu');
+      assert.equal(plain.risk, 'low', 'salt okunur satır riski yanlış');
+    } finally {
+      store.update((data) => {
+        data.repairLog = previousLog;
+      });
+    }
+  });
+
+  /*
     ---------------------------------------------------------------- 1.1.0 (madde 8): Güvenlik Taraması
     The scan is the one place where the app reads a file name somebody else chose. Every judgement is
     therefore a pure function over the compiled signature pack, and the pack is checked first: a
@@ -2329,6 +2444,87 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
   });
 
   /*
+    1.2.0: "since last scan" diff. Pure comparison by finding identity over the layers both scans
+    ran; a scan that skipped a layer, or whose layer failed, must not report other findings resolved.
+  */
+  await check('security diff: new and resolved findings follow the stored scans', async () => {
+    const previousLog = store.get().securityLog ?? [];
+    const mk = (layer, sig, pathName = '') => {
+      const base = { layer, severity: 'low', sig, title: sig, path: pathName };
+      return { ...base, key: security.signatureOf(base) };
+    };
+    const makeReport = (id, at, layers, findings) => ({
+      id,
+      at,
+      layers: layers.map((entry) => (typeof entry === 'string' ? { id: entry, status: 'done' } : entry)),
+      findings,
+    });
+    const a = mk('hosts', 'alpha', 'c:\\windows\\hosts');
+    const b = mk('hosts', 'beta', 'c:\\windows\\hosts');
+    const c = mk('startup', 'gamma', 'hkcu');
+
+    const alone = security.diffReports(null, makeReport('scan-1', 100, ['hosts'], [a]));
+    assert.equal(alone.comparable, false, 'tek tarama diff üretti');
+    assert.equal(alone.added, 0, 'öncekisiz tarama yeni bulgu saydı');
+    assert.equal(alone.resolved, 0, 'öncekisiz tarama kalkan bulgu saydı');
+
+    const first = makeReport('scan-1', 100, ['hosts'], [a]);
+    const second = makeReport('scan-2', 200, ['hosts'], [a, b]);
+    const added = security.diffReports(first, second);
+    assert.equal(added.comparable, true, 'aynı katmanlı iki tarama karşılaştırılmadı');
+    assert.equal(added.added, 1, `yeni bulgu sayılmadı: ${added.added}`);
+    assert.equal(added.resolved, 0, 'değişmeyen bulgu kalkmış sayıldı');
+    assert.deepEqual(added.newKeys, [b.key], 'yeni bulgu kimliği yanlış');
+    assert.equal(added.since, 100, 'önceki tarama zamanı taşınmadı');
+    assert.equal(added.latestId, 'scan-2', 'yeni tarama kimliği taşınmadı');
+    assert.equal(added.previousId, 'scan-1', 'önceki tarama kimliği taşınmadı');
+    assert.deepEqual(added.layers, ['hosts'], 'karşılaştırılan katman listesi yanlış');
+
+    const shrunk = security.diffReports(second, makeReport('scan-3', 300, ['hosts'], [b]));
+    assert.equal(shrunk.added, 0, 'daralan tarama yeni bulgu uydurdu');
+    assert.equal(shrunk.resolved, 1, 'kalkan bulgu sayılmadı');
+    assert.deepEqual(shrunk.resolvedKeys, [a.key], 'kalkan bulgu kimliği yanlış');
+
+    const wider = security.diffReports(first, makeReport('scan-4', 400, ['hosts', 'startup'], [a, b, c]));
+    assert.equal(wider.comparable, true, 'ortak katmanlı tarama karşılaştırılmadı');
+    assert.equal(wider.added, 1, 'yalnız ortak katmandaki yeni bulgu sayılmalıydı');
+    assert.deepEqual(wider.newKeys, [b.key], 'yeni katmanın bulgusu diff\'e sızdı');
+    assert.deepEqual(wider.layers, ['hosts'], 'ortak olmayan katman listeye girdi');
+
+    const disjoint = security.diffReports(first, makeReport('scan-5', 500, ['startup'], [c]));
+    assert.equal(disjoint.comparable, false, 'ayrık katmanlar karşılaştırıldı');
+    assert.equal(disjoint.added + disjoint.resolved, 0, 'ayrık katman diff sayacı üretti');
+
+    const broken = security.diffReports(first, makeReport('scan-6', 600, [{ id: 'hosts', status: 'failed' }], [b]));
+    assert.equal(broken.comparable, false, 'patlayan katman karşılaştırıldı');
+    assert.equal(broken.resolved, 0, 'patlayan katman bulguları kalkmış saydı');
+
+    /* Through the real store: two cheap scans in a row produce a comparable status diff. */
+    try {
+      store.update((data) => {
+        data.securityLog = [];
+      });
+      assert.equal(security.status().diff.comparable, false, 'boş günlükte diff karşılaştırılabilir göründü');
+      const one = await security.scan({ ids: ['hosts'] });
+      assert.equal(security.status().diff.comparable, false, 'tek taramada diff karşılaştırılabilir göründü');
+      const two = await security.scan({ ids: ['hosts'] });
+      const st = security.status();
+      assert.equal(st.diff.comparable, true, 'gerçek iki tarama karşılaştırılmadı');
+      assert.equal(st.diff.latestId, two.report.id, 'diff yeni taramayı göstermiyor');
+      assert.equal(st.diff.previousId, one.report.id, 'diff önceki taramayı göstermiyor');
+      assert.equal(st.diff.since, one.report.at, 'diff zamanı önceki taramanın değil');
+      assert.equal(st.diff.added, 0, `değişmeyen makinede yeni bulgu çıktı: ${st.diff.added}`);
+      assert.equal(st.diff.resolved, 0, `değişmeyen makinede bulgu kalktı: ${st.diff.resolved}`);
+      assert.deepEqual(st.diff.layers, ['hosts'], 'gerçek diff katmanları yanlış');
+      assert.ok(two.report.findings.every((entry) => !st.diff.newKeys.includes(entry.key)), 'ilk taramanın bulguları yeni işaretlendi');
+    } finally {
+      store.update((data) => {
+        data.securityLog = previousLog;
+      });
+    }
+  });
+
+  /*
     Madde 7: Performans became an information panel. One call assembles five independent sources, and
     the module that answers it must not own a single mutating function — that is the whole difference
     between the old page and the new one, so it is pinned here rather than left to the UI.
@@ -2381,6 +2577,137 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
     }
     const preload = fs.readFileSync(path.join(__dirname, '..', 'preload', 'index.js'), 'utf8');
     assert.ok(/repair:\s*\{/.test(preload), 'preload onar alanı yok');
+  });
+
+  /* 1.2.0: downloads manager. A real transfer through the shared session is the only proof the
+     will-download hook is armed: a local server streams the bytes, the item is paused, resumed,
+     cancelled, and the finished rows land in the store. Nothing leaves 127.0.0.1. */
+  await check('downloads: will-download saves, pauses, resumes, cancels and keeps history', async () => {
+    const root = path.join(os.tmpdir(), 'novus-selftest-downloads');
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.mkdirSync(root, { recursive: true });
+    const quickBody = Buffer.from('novus indirme testi');
+    const slowBody = Buffer.alloc(768 * 1024);
+    for (let i = 0; i < slowBody.length; i += 1) slowBody[i] = i % 251;
+
+    const serve = (req, res, body, type) => {
+      const range = /^bytes=(\d+)-/.exec(req.headers.range ?? '');
+      const start = range ? Math.min(Number(range[1]) || 0, body.length) : 0;
+      const headers = {
+        'Content-Type': type,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': String(body.length - start),
+        ETag: '"novus-dl-test"',
+        'Last-Modified': new Date(Date.now() - 60000).toUTCString(),
+      };
+      if (range) headers['Content-Range'] = `bytes ${start}-${body.length - 1}/${body.length}`;
+      res.writeHead(range ? 206 : 200, headers);
+      let offset = start;
+      const tick = () => {
+        if (res.destroyed || res.writableEnded) return;
+        if (offset >= body.length) { res.end(); return; }
+        const take = Math.min(32768, body.length - offset);
+        res.write(body.subarray(offset, offset + take));
+        offset += take;
+        if (offset < body.length) setTimeout(tick, body === slowBody ? 60 : 0);
+        else res.end();
+      };
+      tick();
+    };
+    const server = http.createServer((req, res) => {
+      if (req.url === '/quick.txt') return serve(req, res, quickBody, 'text/plain; charset=utf-8');
+      if (req.url === '/slow.bin') return serve(req, res, slowBody, 'application/octet-stream');
+      res.writeHead(404);
+      res.end('nope');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const waitFor = async (fn, ms = 15000) => {
+      const deadline = Date.now() + ms;
+      while (Date.now() < deadline) {
+        const value = fn();
+        if (value) return value;
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      }
+      return null;
+    };
+    const beforeHistory = JSON.parse(JSON.stringify(store.get().downloads ?? []));
+    downloads.setBaseDir(root);
+    try {
+      downloads.clear();
+      const rowOf = (id) => downloads.list().items.find((row) => row.id === id) ?? null;
+      const byUrl = (suffix) => downloads.list().items.filter((row) => row.url.endsWith(suffix));
+
+      session.defaultSession.downloadURL(`${base}/quick.txt`);
+      const quick = await waitFor(() => { const row = byUrl('/quick.txt').find((r) => r.state === 'completed'); return row ?? null; });
+      assert.ok(quick, `hızlı indirme tamamlanmadı: ${JSON.stringify(downloads.list().items)}`);
+      assert.equal(quick.savePath, path.join(root, 'quick.txt'), 'indirme seçilen klasöre yazılmadı');
+      assert.equal(fs.readFileSync(quick.savePath, 'utf8'), quickBody.toString('utf8'), 'dosya içeriği bozuk');
+      assert.ok(quick.totalBytes === quickBody.length && quick.receivedBytes === quickBody.length, 'bayt sayaçları tutmuyor');
+      const savedRow = (store.get().downloads ?? []).find((row) => row.id === quick.id);
+      assert.equal(savedRow?.state, 'completed', 'biten indirme geçmişe yazılmadı');
+      assert.equal(savedRow?.savePath, quick.savePath, 'geçmiş satırı yolu taşımıyor');
+      assert.ok((await downloads.open('dl-yok')).error, 'olmayan indirme açılabildi');
+      assert.ok(downloads.reveal('dl-yok').error, 'olmayan indirme klasörde gösterilebildi');
+      assert.ok(downloads.pause(quick.id).error, 'biten indirme duraklatılabildi');
+      assert.ok(downloads.cancel(quick.id).error, 'biten indirme iptal edilebildi');
+
+      /* Same name a second time: the existing file must not be overwritten. */
+      session.defaultSession.downloadURL(`${base}/quick.txt`);
+      const twin = await waitFor(() => {
+        const row = byUrl('/quick.txt').find((r) => r.id !== quick.id && r.state === 'completed');
+        return row ?? null;
+      });
+      assert.ok(twin, 'ikinci kopya tamamlanmadı');
+      assert.equal(path.basename(twin.savePath), 'quick (1).txt', `ada çakışma çözülmedi: ${twin.savePath}`);
+      assert.equal(fs.readFileSync(twin.savePath, 'utf8'), quickBody.toString('utf8'), 'ikinci kopya bozuk');
+
+      /* Slow transfer: watch progress, pause it, resume it and let it land. */
+      session.defaultSession.downloadURL(`${base}/slow.bin`);
+      const moving = await waitFor(() => {
+        const row = byUrl('/slow.bin').find((r) => r.state === 'progressing' && r.receivedBytes > 0 && r.receivedBytes < slowBody.length);
+        return row ?? null;
+      });
+      assert.ok(moving, 'yavaş indirme ilerleme satırı üretmedi');
+      downloads.pause(moving.id);
+      const pausedRow = rowOf(moving.id);
+      assert.equal(pausedRow?.state, 'paused', `duraklatma durumu yazılmadı: ${JSON.stringify(pausedRow)}`);
+      assert.equal(pausedRow?.paused, true, 'duraklatma bayrağı kapalı');
+      const resumedList = downloads.resume(moving.id);
+      assert.ok(!resumedList.error, `sürdürme reddedildi: ${resumedList.error}`);
+      const resumedRow = rowOf(moving.id);
+      assert.ok(resumedRow && resumedRow.state !== 'paused', `sürdürme durumu değiştirmedi: ${JSON.stringify(resumedRow)}`);
+      const finished = await waitFor(() => { const row = rowOf(moving.id); return row?.state === 'completed' ? row : null; }, 25000);
+      assert.ok(finished, `sürdürülen indirme tamamlanmadı: ${JSON.stringify(rowOf(moving.id))}`);
+      assert.equal(fs.statSync(finished.savePath).size, slowBody.length, 'sürdürülen dosya yarım');
+      assert.ok(fs.readFileSync(finished.savePath).equals(slowBody), 'sürdürülen dosya bayt bayt aynı değil');
+
+      /* Cancel: the row must say so and never claim success. */
+      session.defaultSession.downloadURL(`${base}/slow.bin`);
+      const doomed = await waitFor(() => {
+        const row = byUrl('/slow.bin').find((r) => r.state === 'progressing' && r.id !== moving.id);
+        return row ?? null;
+      });
+      assert.ok(doomed, 'iptal için ikinci yavaş indirme başlamadı');
+      assert.equal(path.basename(doomed.savePath), 'slow (1).bin', `ikinci yavaş dosya adı çakıştı: ${doomed.savePath}`);
+      downloads.cancel(doomed.id);
+      const cancelled = await waitFor(() => { const row = rowOf(doomed.id); return row?.state === 'cancelled' ? row : null; });
+      assert.ok(cancelled, `iptal durumu gelmedi: ${JSON.stringify(rowOf(doomed.id))}`);
+
+      const removed = downloads.remove(doomed.id);
+      assert.ok(!removed.items.some((row) => row.id === doomed.id), 'kaldırılan satır listede kaldı');
+      assert.ok(!(store.get().downloads ?? []).some((row) => row.id === doomed.id), 'kaldırılan satır geçmişte kaldı');
+      const cleared = downloads.clear();
+      assert.equal(cleared.items.length, 0, `temizleme sonrası satır kaldı: ${cleared.items.length}`);
+      assert.equal((store.get().downloads ?? []).length, 0, 'temizleme geçmişi boşaltmadı');
+      assert.equal(cleared.active, 0, 'temizleme sonrası süren indirme var');
+    } finally {
+      downloads.clear();
+      downloads.setBaseDir(null);
+      server.close();
+      store.update((data) => { data.downloads = beforeHistory; });
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   await check('renderer bundle is built', () => {
@@ -2633,6 +2960,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
     fs.mkdirSync(root, { recursive: true });
     try {
       const yml = update.parseManifestText([
+        '# üst yorum',
         'version: 9.9.9',
         'files:',
         '  - url: Novus Setup 9.9.9.exe',
@@ -2641,6 +2969,9 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         'notes: |',
         '  ilk satır',
         '  ikinci satır',
+        '  ## Başlık',
+        '',
+        '  - madde',
       ].join('\n'));
       assert.equal(yml.version, '9.9.9');
       assert.equal(yml.files.length, 1, 'files listesi okunmadı');
@@ -2648,6 +2979,9 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       assert.equal(yml.files[0].sha512, 'zz');
       assert.equal(yml.files[0].size, 12);
       assert.match(yml.notes, /ilk satır[\s\S]*ikinci satır/, 'notes bloğu okunmadı');
+      assert.ok(yml.notes.includes('## Başlık'), 'markdown başlığı notlardan düştü');
+      assert.ok(/\n\s*\n/.test(yml.notes), 'notlardaki paragraf arası korunmadı');
+      assert.ok(/-\s*madde/.test(yml.notes), 'notlardaki madde düştü');
 
       const json = update.parseManifestText(JSON.stringify({ version: 'v10.0.0', path: 'x.zip', sha512: 'q', size: '5' }), { json: true });
       assert.equal(json.version, '10.0.0', 'v öneki temizlenmedi');
@@ -3100,7 +3434,17 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       well as the fields. Only markers are read; every word in this card is translated copy.
     */
     await check('design studio card edits the document and persists', async () => {
+      const ioDir = fs.mkdtempSync(path.join(os.tmpdir(), 'novus-design-'));
+      const exportPath = path.join(ioDir, 'export.json');
+      const importPath = path.join(ioDir, 'import.json');
+      const badPath = path.join(ioDir, 'bad.json');
+      fs.writeFileSync(importPath, JSON.stringify({ format: 'novus-design', version: 1, design: { accent: '#22c55e', radius: 1, bogus: 42 } }), 'utf8');
+      fs.writeFileSync(badPath, 'not json', 'utf8');
+      try {
       const seen = await probe(`(async () => {
+        const exportPath = ${JSON.stringify(exportPath)};
+        const importPath = ${JSON.stringify(importPath)};
+        const badPath = ${JSON.stringify(badPath)};
         const wait = async (fn, ms = 9000) => {
           const deadline = Date.now() + ms;
           while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
@@ -3113,6 +3457,22 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         };
         location.hash = '#/settings';
         if (!await wait(() => document.querySelector('[data-design-card]'))) return { ok: false, reason: 'stüdyo kartı hiç yok' };
+        if (!await wait(() => document.querySelectorAll('[data-design-preset]').length >= 4)) return { ok: false, reason: 'hazır profiller gelmedi' };
+        const presetIds = [...document.querySelectorAll('[data-design-preset]')].map((el) => el.getAttribute('data-design-preset'));
+        if (!presetIds.includes('midnight')) return { ok: false, reason: 'profil listesinde midnight yok', presetIds };
+        const ioButtons = Boolean(document.querySelector('[data-design-export]')) && Boolean(document.querySelector('[data-design-import]'));
+        if (!ioButtons) return { ok: false, reason: 'dışa/içe aktarma düğmeleri yok' };
+        /* 1.2.0: clicking a preset replaces the whole design map, not one token. */
+        document.querySelector('[data-design-preset="midnight"]').click();
+        if (!await wait(() => root.style.getPropertyValue('--ds-primary') === '#8ea2ff'
+          && root.style.getPropertyValue('--ds-radius') === '0.55rem'
+          && document.querySelector('[data-design-preset="midnight"]')?.getAttribute('data-design-preset-active') === '1')) {
+          return {
+            ok: false, reason: 'gece yarısı profili uygulanmadı',
+            primary: root.style.getPropertyValue('--ds-primary'), radius: root.style.getPropertyValue('--ds-radius'),
+            active: document.querySelector('[data-design-preset="midnight"]')?.getAttribute('data-design-preset-active'),
+          };
+        }
         const chips = [...document.querySelectorAll('[data-design-group]')];
         const total = chips.reduce((sum, chip) => sum + (Number(chip.querySelector('span')?.textContent) || 0), 0);
         if (!document.querySelector('[data-design-search]')) return { ok: false, reason: 'arama alanı yok' };
@@ -3143,19 +3503,56 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           return { ok: false, reason: 'sıfırlama boyamayı geri almadı', anim: root.getAttribute('data-anim'), radius: root.style.getPropertyValue('--ds-radius') };
         }
         const resting = document.querySelector('[data-design-reset]')?.disabled === true;
+        const presetCleared = !document.querySelector('[data-design-preset-active="1"]');
+        /* 1.2.0: export/import bridge with explicit paths (no native dialog in the harness). */
+        let exp = null;
+        const deadline = Date.now() + 4000;
+        while (Date.now() < deadline) {
+          exp = await window.novus.design.export(exportPath);
+          if (exp?.ok && exp.count === 0) break;
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        if (!exp?.ok) return { ok: false, reason: 'köprü dışa aktarmadı', exp };
+        const imp = await window.novus.design.import(importPath);
+        const bad = await window.novus.design.import(badPath);
         location.hash = '#/hub';
-        return { ok: true, total, groups: chips.length, resting };
+        return {
+          ok: true, total, groups: chips.length, resting, presetIds, ioButtons, presetCleared,
+          expCount: exp.count, expBytes: exp.bytes, expFormat: exp.format,
+          impOk: Boolean(imp?.ok), impCount: imp?.count ?? -1, impRejected: imp?.rejected ?? -1,
+          impAccent: imp?.design?.accent ?? '', impRadius: imp?.design?.radius ?? 0,
+          badError: bad?.error ?? '',
+        };
       })()`);
       assert.ok(seen?.ok, `tasarım stüdyosu kartı: ${JSON.stringify(seen)}`);
       assert.ok(seen.total >= 50, `kart 50 arayüz seçeneğinin altında kaldı: ${seen.total}`);
       assert.ok(seen.groups >= 6, `grup sekmesi sayısı az: ${seen.groups}`);
       assert.equal(seen.resting, true, 'sıfırlamadan sonra düğme aktif kaldı');
+      assert.ok(seen.presetIds.includes('midnight') && seen.presetIds.length >= 4, `hazır profiller eksik: ${seen.presetIds?.join(', ')}`);
+      assert.equal(seen.ioButtons, true, 'dışa/içe aktarma düğmeleri çizilmedi');
+      assert.equal(seen.presetCleared, true, 'sıfırlamadan sonra profil seçili kaldı');
+      assert.equal(seen.expCount, 0, `sıfırlanmış stüdyo 0 ayarla dışa aktarılmalı: ${seen.expCount}`);
+      assert.ok(seen.expBytes > 100, `dışa aktarılan dosya boş: ${seen.expBytes}`);
+      assert.equal(seen.expFormat, design.PROFILE_FORMAT, 'dışa aktarma biçimi yanlış');
+      assert.equal(seen.impOk, true, 'geçerli profil köprüden dönmedi');
+      assert.equal(seen.impCount, 2, `içe aktarma sayısı: ${seen.impCount}`);
+      assert.equal(seen.impRejected, 1, `içe aktarma reddi: ${seen.impRejected}`);
+      assert.equal(seen.impAccent, '#22c55e', 'içe aktarılan vurgu rengi gelmedi');
+      assert.equal(seen.impRadius, 1, 'içe aktarılan köşe gelmedi');
+      assert.ok(seen.badError.length > 0, 'bozuk dosya sessizce kabul edildi');
+      const expDoc = JSON.parse(fs.readFileSync(exportPath, 'utf8'));
+      assert.equal(expDoc.format, design.PROFILE_FORMAT, 'dışa aktarılan dosyanın biçimi yanlış');
+      assert.equal(expDoc.design.textScale, 100, 'dışa aktarılan dosya çözülmüş tabloyu taşımıyor');
+      assert.equal(expDoc.design.accent, '', 'sıfırlanan tasarımın rengi dosyada kaldı');
       /* The write is async through the bridge; give it a beat, then the profile has to be clean again. */
       const until = Date.now() + 5000;
       while (Date.now() < until && Object.keys(store.get().settings.design ?? {}).length) {
         await new Promise((resolve) => setTimeout(resolve, 120));
       }
       assert.deepEqual(store.get().settings.design ?? {}, {}, 'sıfırlanan stüdyo profilde kaldı');
+      } finally {
+        fs.rmSync(ioDir, { recursive: true, force: true });
+      }
     });
 
     /*
@@ -3271,6 +3668,217 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       assert.equal(resolveAddress(''), 'about:blank');
       assert.equal(resolveAddress('iki kelime'), 'iki kelime', 'arama ifadesi adres gibi davranamaz');
       tabs.disposeAll();
+    });
+
+    /*
+      1.2.0: find in page. A real document with five matches is opened in a tab; the fresh query,
+      the next/previous steps and case sensitivity are read back from the `found-in-page` events
+      the view emits — the exact numbers the toolbar counter shows.
+    */
+    await check('find in page counts matches and steps forward and back', async () => {
+      tabs.disposeAll();
+      const html = '<!doctype html><meta charset="utf-8"><body><p>novus alpha novus beta novus gamma novus delta novus omega</p></body>';
+      const tab = tabs.createTab(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`, { activate: true });
+      assert.ok(tab?.id, `sekme açılamadı: ${JSON.stringify(tab)}`);
+      const wc = tabs.viewOf(tab.id).webContents;
+      const results = [];
+      wc.on('found-in-page', (_event, result) => results.push(result));
+      const waitFinal = async (requestId, ms = 8000) => {
+        const deadline = Date.now() + ms;
+        while (Date.now() < deadline) {
+          const hit = results.find((row) => row.requestId === requestId && row.finalUpdate);
+          if (hit) return hit;
+          await new Promise((resolve) => setTimeout(resolve, 40));
+        }
+        return null;
+      };
+      try {
+        const ready = Date.now() + 8000;
+        while (Date.now() < ready) {
+          if (!wc.isLoading() && (await wc.executeJavaScript('document.readyState').catch(() => '')) === 'complete') break;
+          await new Promise((resolve) => setTimeout(resolve, 60));
+        }
+        const fresh = tabs.find('novus', { id: tab.id, fresh: true });
+        assert.ok(fresh?.ok && fresh.requestId > 0, `taze arama başlamadı: ${JSON.stringify(fresh)}`);
+        const first = await waitFinal(fresh.requestId);
+        assert.ok(first, 'taze arama sonucu gelmedi');
+        assert.equal(first.matches, 5, `eşleşme sayısı yanlış: ${first.matches}`);
+        assert.equal(first.activeMatchOrdinal, 1, `ilk eşleşme etkin değil: ${first.activeMatchOrdinal}`);
+
+        const next = tabs.find('novus', { id: tab.id });
+        assert.ok(next.requestId > fresh.requestId, 'sonraki adım yeni istek açmadı');
+        const second = await waitFinal(next.requestId);
+        assert.ok(second, 'sonraki eşleşme sonucu gelmedi');
+        assert.equal(second.activeMatchOrdinal, 2, `sonraki eşleşmeye geçilmedi: ${second.activeMatchOrdinal}`);
+        assert.equal(second.matches, 5, 'adım eşleşme sayısını değiştirdi');
+
+        const back = tabs.find('novus', { id: tab.id, forward: false });
+        const prev = await waitFinal(back.requestId);
+        assert.ok(prev, 'önceki eşleşme sonucu gelmedi');
+        assert.equal(prev.activeMatchOrdinal, 1, `önceki eşleşmeye dönülmedi: ${prev.activeMatchOrdinal}`);
+
+        const cased = tabs.find('NOVUS', { id: tab.id, fresh: true, matchCase: true });
+        const only = await waitFinal(cased.requestId);
+        assert.ok(only, 'büyük/küçük harf duyarlı arama sonucu gelmedi');
+        assert.equal(only.matches, 0, `büyük/küçük harf ayrımı uygulanmadı: ${only.matches}`);
+
+        assert.equal(tabs.find('', { id: tab.id }).requestId, 0, 'boş sorgu yeni istek açtı');
+        assert.equal(tabs.find('novus', { id: 99999 }).ok, false, 'olmayan sekmede arama kabul edildi');
+        assert.equal(tabs.stopFind('clearSelection')?.ok, true, 'vurgu temizlenemedi');
+      } finally {
+        tabs.disposeAll();
+      }
+    });
+
+    /*
+      1.2.0: pinned tabs and per-tab mute. A pinned tab moves to the left of the strip, a reorder
+      cannot push anything in front of it, close refuses to drop it until it is unpinned, the pin
+      travels in the session, and mute reaches the view's own `isAudioMuted` flag.
+    */
+    await check('pinned tabs stay left, resist closing, and mute reaches the view', () => {
+      const savedSession = JSON.parse(JSON.stringify(store.get().session ?? {}));
+      try {
+        tabs.disposeAll();
+        const first = tabs.createTab('about:blank', { activate: true, title: 'Bir' });
+        const second = tabs.createTab('about:blank', { title: 'İki' });
+        const third = tabs.createTab('about:blank', { title: 'Üç' });
+        assert.ok(first?.id && second?.id && third?.id, 'sekme açılamadı');
+
+        const pinned = tabs.setPinned(second.id, true);
+        assert.equal(pinned.ok, true, 'sabitleme kabul edilmedi');
+        assert.equal(tabs.snapshot().tabs[0].id, second.id, 'sabit sekme şeridin soluna taşınmadı');
+        assert.equal(tabs.snapshot().tabs[0].pinned, true, 'sabit bayrağı anlık görüntüye gelmedi');
+        const fourth = tabs.createTab('about:blank', { title: 'Dört' });
+        assert.ok(fourth?.id, 'dördüncü sekme açılamadı');
+        assert.equal(tabs.snapshot().tabs[0].id, second.id, 'yeni sekme sabitin önüne geçti');
+        /* Sürükleme sırası sabitin önüne kimseyi geçiremez. */
+        const moved = tabs.reorder([third.id, first.id, second.id, fourth.id]);
+        assert.equal(moved.tabs[0].id, second.id, 'sıralama sabit sekmeyi sağa itti');
+        assert.equal(moved.tabs[1].id, third.id, 'sabit olmayanların sırası bozuldu');
+        /* Sabit sekme kapanmaz. */
+        const refused = tabs.close(second.id);
+        assert.ok(refused.tabs.some((tab) => tab.id === second.id), 'sabit sekme kapatıldı');
+        const unpinned = tabs.setPinned(second.id, false);
+        assert.equal(unpinned.ok, true, 'sabitleme kaldırılamadı');
+        assert.equal(unpinned.tabs[0].pinned, false, 'sabitleme kalkmadı');
+        tabs.close(second.id);
+        assert.ok(!tabs.snapshot().tabs.some((tab) => tab.id === second.id), 'sabitleme kalkınca kapanmadı');
+
+        /* Pin oturuma yazılır ve geri yüklemede sol başta doğar. */
+        tabs.setPinned(third.id, true);
+        const saved = JSON.parse(JSON.stringify(tabs.sessionSnapshot()));
+        assert.equal(saved.tabs[0].title, 'Üç', 'sabit sekme oturumda başta değil');
+        assert.equal(saved.tabs[0].pinned, true, 'sabitleme oturuma yazılmadı');
+        assert.equal(saved.tabs.find((tab) => tab.title === 'Bir')?.pinned, false, 'sabit olmayan sekme sabit yazıldı');
+        tabs.disposeAll();
+        assert.equal(tabs.snapshot().tabs.length, 0, 'disposeAll sabit sekmeyi bıraktı');
+        store.update((data) => { data.session = { ...saved, window: null }; });
+        const back = tabs.restoreSession();
+        assert.equal(back.ok, true, `sabit oturum geri yüklenemedi: ${back.reason}`);
+        const strip = tabs.snapshot();
+        assert.equal(strip.tabs[0].title, 'Üç', 'sabit sekme geri gelince başta değil');
+        assert.equal(strip.tabs[0].pinned, true, 'sabit bayrağı geri yüklemede kayboldu');
+        assert.ok(strip.tabs.slice(1).every((tab) => !tab.pinned), 'sabit olmayan sekme sabit döndü');
+
+        /* Sekme başına sessize alma görünümün kendi bayrağına ulaşır, komşuya dokunmaz. */
+        const one = strip.tabs[0];
+        const other = strip.tabs[1];
+        const oneWc = tabs.viewOf(one.id).webContents;
+        const otherWc = tabs.viewOf(other.id).webContents;
+        assert.equal(otherWc.isAudioMuted(), false, 'sekme sessiz doğdu');
+        const muted = tabs.setMuted(one.id, true);
+        assert.equal(muted.ok, true, 'sessize alma kabul edilmedi');
+        assert.equal(oneWc.isAudioMuted(), true, 'sessize alma görünüme ulaşmadı');
+        assert.equal(tabs.snapshot().tabs.find((tab) => tab.id === one.id)?.muted, true, 'sessiz bayrağı anlık görüntüde yok');
+        assert.equal(otherWc.isAudioMuted(), false, 'diğer sekmenin sesi de kesildi');
+        tabs.setMuted(one.id, false);
+        assert.equal(oneWc.isAudioMuted(), false, 'ses geri açılmadı');
+        assert.equal(tabs.snapshot().tabs.find((tab) => tab.id === one.id)?.muted, false, 'sessiz bayrağı kalkmadı');
+        assert.equal(tabs.setPinned(99999, true).ok, false, 'olmayan sekme sabitlendi');
+        assert.equal(tabs.setMuted(99999, true).ok, false, 'olmayan sekme sessize alındı');
+        tabs.disposeAll();
+        assert.equal(tabs.snapshot().tabs.length, 0, 'ikinci disposeAll sabit sekmeyi bıraktı');
+      } finally {
+        tabs.disposeAll();
+        store.update((data) => { data.session = savedSession; });
+      }
+    });
+
+    /*
+      1.2.0: adblock per-site allowlist and per-tab blocked counter. The allowlist has to win before
+      the tables — an allowed page is neither blocked nor dressed, and a dry run has to agree with the
+      live hook — and a blocked request has to land on the tab whose view asked for it.
+    */
+    await check('adblock: allowlist exempts a site and the tab counter follows requests', async () => {
+      const savedAdBlock = JSON.parse(JSON.stringify(store.get().adBlock ?? {}));
+      try {
+        assert.equal(adblock.cleanHost('https://WWW.Novus-Allow.test/path?x=1'), 'www.novus-allow.test', 'adres alan adına indirgenmedi');
+        assert.equal(adblock.cleanHost('*.novus-allow.test'), 'novus-allow.test', 'yıldız öneki temizlenmedi');
+        assert.equal(adblock.cleanHost('bad host'), '', 'boşluklu girdi alan adı sayıldı');
+        assert.equal(adblock.cleanHost(''), '', 'boş girdi alan adı sayıldı');
+        assert.ok(adblock.allowHost('bad host').error, 'geçersiz site izin listesine girdi');
+
+        const added = adblock.allowHost('https://novus-allow.test/whatever');
+        assert.equal(added.ok, true, 'site izin listesine eklenemedi');
+        assert.equal(added.host, 'novus-allow.test', 'izin kaydı normalize edilmedi');
+        assert.ok(added.allowlist.includes('novus-allow.test'), 'yanıttaki izin listesi siteyi içermiyor');
+        assert.ok(adblock.status().allowlist.includes('novus-allow.test'), 'durumdaki izin listesi siteyi içermiyor');
+        assert.equal(adblock.allowedHost('sub.novus-allow.test'), 'novus-allow.test', 'üst alan adı izni alt alan adına geçmedi');
+        assert.equal(adblock.isAllowed('https://a.novus-allow.test/x'), true, 'isAllowed izinli adresi tanımadı');
+
+        /* Engelleme kararı izin listesine takılmalı ve sayacı oynatmamalı. */
+        const tallyBefore = adblock.status().blocked;
+        assert.equal(adblock.inspect('https://stats.g.doubleclick.net/r/9', { type: 'script', pageHost: 'novus-allow.test' }), false, 'izinli sayfada reklam engellendi');
+        assert.equal(adblock.inspect('https://www.google-analytics.com/analytics.js', { type: 'script', pageHost: 'cdn.novus-allow.test' }), false, 'izinli alan adındaki istek engellendi');
+        assert.equal(adblock.status().blocked, tallyBefore, 'izin listesi sayacı artırdı');
+        assert.equal(adblock.inspect('https://stats.g.doubleclick.net/r/9', { type: 'script', pageHost: 'example.test' }), true, 'izinli olmayan sayfada engel kalktı');
+
+        const spared = adblock.test('https://google-analytics.com/a.js', 'https://novus-allow.test/');
+        assert.equal(spared.blocked, false, 'kuru deneme izinli sayfada engel dedi');
+        assert.equal(spared.allowed, true, 'kuru deneme izni işaretlemedi');
+        const blocked = adblock.test('https://google-analytics.com/a.js', 'https://example.test/');
+        assert.equal(blocked.blocked, true, 'kuru deneme temiz sayfada engeli kaçırdı');
+        assert.equal(blocked.allowed, false, 'kuru deneme olmayan izni işaretledi');
+
+        let cssCalls = 0;
+        const dressed = adblock.applyCosmetics({ getURL: () => 'https://novus-allow.test/page', insertCSS: () => { cssCalls += 1; } });
+        assert.equal(dressed, false, 'izinli siteye öğe gizleme uygulandı');
+        assert.equal(cssCalls, 0, 'izinli sitede insertCSS çağrıldı');
+
+        /* Sekme sayacı: engellenen istek, onu isteyen görünümün sekmesine yazılır ve toplu yayınla gelir. */
+        tabs.disposeAll();
+        const tab = tabs.createTab('about:blank', { activate: true });
+        const wc = tabs.viewOf(tab.id).webContents;
+        assert.equal(tabs.snapshot().tabs.find((entry) => entry.id === tab.id)?.blocked, 0, 'yeni sekmede sayaç sıfır değil');
+        assert.equal(tabs.tabIdOf(wc.id), tab.id, 'webContents id sekmesine eşlenmedi');
+        assert.equal(tabs.tabIdOf(999999999), null, 'olmayan görünüm bir sekmeye eşlendi');
+        assert.equal(adblock.inspect('https://www.google-analytics.com/analytics.js', { type: 'script', pageHost: 'example.test', webContentsId: wc.id }), true, 'sekme isteği engellenmedi');
+        assert.equal(adblock.inspect('https://stats.g.doubleclick.net/r/3', { type: 'script', pageHost: 'example.test', webContentsId: wc.id }), true, 'ikinci sekme isteği engellenmedi');
+        const counted = await (async () => {
+          const end = Date.now() + 3000;
+          while (Date.now() < end) {
+            if ((tabs.snapshot().tabs.find((entry) => entry.id === tab.id)?.blocked ?? 0) >= 2) return true;
+            await new Promise((resolve) => setTimeout(resolve, 90));
+          }
+          return false;
+        })();
+        assert.ok(counted, 'sekme sayacı toplu yayında görünmedi');
+
+        /* İzni kaldırmak engeli geri getirir; alt alan adından kapatmak üst kaydı da düşürür. */
+        const removed = adblock.unallowHost('novus-allow.test');
+        assert.equal(removed.ok, true, 'izin kaldırılamadı');
+        assert.equal(removed.allowlist.includes('novus-allow.test'), false, 'izin listede kaldı');
+        assert.equal(adblock.inspect('https://stats.g.doubleclick.net/r/9', { type: 'script', pageHost: 'novus-allow.test' }), true, 'izin kalkınca engel dönmedi');
+        adblock.allowHost('novus-parent.test');
+        assert.equal(adblock.allowedHost('a.sub.novus-parent.test'), 'novus-parent.test', 'üst alan adı izni altına geçmedi');
+        const parentOff = adblock.unallowHost('sub.novus-parent.test');
+        assert.equal(parentOff.allowlist.includes('novus-parent.test'), false, 'üst kayıt kapatılınca listeden düşmedi');
+      } finally {
+        adblock.reset();
+        tabs.disposeAll();
+        store.update((data) => { data.adBlock = savedAdBlock; });
+        adblock.reload();
+      }
     });
 
     /*
@@ -3891,6 +4499,438 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       tabs.disposeAll();
     });
 
+    /* 1.2.0: indirme yöneticisi arayüzü. Düğme araç çubuğunda; panel açıkken gömülü sayfa overlay
+       sayacıyla kenara çekilir, satırlar main'deki listeden gelir ve Escape paneli kapatıp sayfayı
+       geri verir. Seed satırları gerçek bir indirmeye dokunmadan dört durumu da boyar. */
+    await check('browser: downloads button opens the panel and the tab view steps aside', async () => {
+      const dict = require(`../shared/locales/${lang.currentLang()}.json`);
+      const root = path.join(os.tmpdir(), 'novus-selftest-downloads-ui');
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.mkdirSync(root, { recursive: true });
+      const before = JSON.parse(JSON.stringify(store.get().downloads ?? []));
+      const now = Date.now();
+      const total = 5 * 1024 * 1024;
+      const seed = (id, filename, state, extra = {}) => ({
+        id,
+        filename,
+        url: `https://example.com/${filename}`,
+        savePath: path.join(root, filename),
+        mime: 'application/octet-stream',
+        totalBytes: total,
+        receivedBytes: state === 'completed' ? total : 2 * 1024 * 1024,
+        state,
+        paused: false,
+        canResume: false,
+        startedAt: now - 1000,
+        endedAt: 0,
+        speed: 0,
+        ...extra,
+      });
+      store.update((data) => {
+        data.downloads = [
+          seed('dl-ui-progress', 'surucu.exe', 'progressing', { startedAt: now - 1000, speed: 204800 }),
+          seed('dl-ui-paused', 'arsiv.zip', 'paused', { startedAt: now - 2000, paused: true, canResume: true }),
+          seed('dl-ui-done', 'rapor.pdf', 'completed', { startedAt: now - 6000, endedAt: now - 3000 }),
+          seed('dl-ui-cancel', 'iptal.bin', 'cancelled', { startedAt: now - 9000, endedAt: now - 7000 }),
+        ];
+      });
+      const opened = tabs.createTab('about:blank', { activate: true });
+      assert.ok(opened?.id, `sekme açılamadı: ${JSON.stringify(opened)}`);
+      const until = async (fn, ms = 9000) => {
+        const deadline = Date.now() + ms;
+        while (Date.now() < deadline) { if (fn()) return true; await new Promise((resolve) => setTimeout(resolve, 100)); }
+        return false;
+      };
+      try {
+        assert.ok(await until(() => tabs.attached != null), 'gömülü sekme bağlanmadı');
+        const first = await probe(`(async () => {
+          const wait = async (fn, ms = 9000) => {
+            const deadline = Date.now() + ms;
+            while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+            return false;
+          };
+          location.hash = '#/browser';
+          if (!await wait(() => document.querySelector('[data-downloads-toggle]'))) return { ok: false, reason: 'indirme düğmesi yok' };
+          const toggle = document.querySelector('[data-downloads-toggle]');
+          const aria = toggle.getAttribute('aria-label') ?? '';
+          toggle.click();
+          if (!await wait(() => document.querySelector('[data-downloads-panel]'))) return { ok: false, reason: 'panel açılmadı' };
+          await wait(() => document.querySelectorAll('[data-download-row]').length >= 4);
+          await wait(() => (document.documentElement.dataset.overlays ?? '').includes('downloads'), 3000);
+          const rows = [...document.querySelectorAll('[data-download-row]')].map((row) => ({
+            id: row.getAttribute('data-download-id'),
+            state: row.getAttribute('data-download-state'),
+            label: row.querySelector('[data-download-state-label]')?.textContent?.trim() ?? '',
+            text: row.innerText,
+            pause: Boolean(row.querySelector('[data-download-pause]')),
+            resume: Boolean(row.querySelector('[data-download-resume]')),
+            cancel: Boolean(row.querySelector('[data-download-cancel]')),
+            open: Boolean(row.querySelector('[data-download-open]')),
+            reveal: Boolean(row.querySelector('[data-download-reveal]')),
+            remove: Boolean(row.querySelector('[data-download-remove]')),
+            speed: Boolean(row.querySelector('[data-download-speed]')),
+          }));
+          const panel = document.querySelector('[data-downloads-panel]');
+          if (!panel) return { ok: false, reason: 'panel kayboldu' };
+          const box = panel.getBoundingClientRect();
+          return {
+            ok: rows.length >= 4,
+            aria,
+            panelText: panel.innerText ?? '',
+            inside: box.left >= -1 && box.right <= window.innerWidth + 1 && box.top >= -1 && box.bottom <= window.innerHeight + 1,
+            overlays: (document.documentElement.dataset.overlays ?? '').trim(),
+            dir: document.querySelector('[data-downloads-dir]')?.textContent?.trim() ?? '',
+            badge: document.querySelector('[data-downloads-active]')?.textContent?.trim() ?? '',
+            clearDisabled: Boolean(document.querySelector('[data-download-clear]')?.disabled),
+            rows,
+          };
+        })()`);
+        assert.ok(first?.ok, `indirmeler paneli açılamadı: ${JSON.stringify(first)}`);
+        assert.equal(first.aria, dict['dl.toggleAria'], 'indirme düğmesinin etiketi sözlükle uyuşmuyor');
+        assert.ok(first.panelText.includes(dict['dl.title']), 'panel başlığı çizilmedi');
+        assert.ok(first.panelText.includes(dict['dl.active'].replace('{count}', '2')), 'süren indirme rozeti yok');
+        assert.ok(first.dir.startsWith(dict['dl.dirHint'].split('{')[0].trim()), `kayıt klasörü satırı yok: ${JSON.stringify(first.dir)}`);
+        assert.equal(first.badge, '2', `araç çubuğu rozeti süren sayısını göstermiyor: ${JSON.stringify(first.badge)}`);
+        assert.ok(first.inside, `indirme paneli pencereden taşıyor: ${JSON.stringify({ inside: first.inside })}`);
+        assert.ok(first.overlays.split(' ').includes('downloads:1'), `panel overlay kaydı yok: ${first.overlays}`);
+        assert.ok(await until(() => tabs.attached == null), 'panel açıkken gömülü sayfa kenara alınmadı');
+        assert.equal(first.clearDisabled, false, 'temizleme düğmesi geçmiş varken kapalı');
+        assert.equal(first.rows.length, 4, `satır sayısı yanlış: ${first.rows.length}`);
+        assert.deepEqual(first.rows.map((row) => row.id), ['dl-ui-progress', 'dl-ui-paused', 'dl-ui-done', 'dl-ui-cancel'], 'satır sırası canlıyı üste koymadı');
+        const byId = Object.fromEntries(first.rows.map((row) => [row.id, row]));
+        const stateText = (state) => dict[`dl.state.${state}`];
+        const progress = byId['dl-ui-progress'];
+        assert.equal(progress?.state, 'progressing', 'süren satır çizilmedi');
+        assert.equal(progress.label, stateText('progressing'), 'süren satır etiketi sözlükle uyuşmuyor');
+        assert.ok(progress.pause && progress.cancel, 'süren satırda duraklat/iptal yok');
+        assert.ok(!progress.open && !progress.reveal && !progress.remove && !progress.resume, 'süren satırda yanlış eylem var');
+        assert.ok(progress.speed, 'süren satır hızı göstermiyor');
+        const paused = byId['dl-ui-paused'];
+        assert.equal(paused?.state, 'paused', 'durak satırı çizilmedi');
+        assert.equal(paused.label, stateText('paused'), 'durak satırı etiketi sözlükle uyuşmuyor');
+        assert.ok(paused.resume && paused.cancel && !paused.pause && !paused.remove, 'durak satırının eylemleri yanlış');
+        const done = byId['dl-ui-done'];
+        assert.equal(done?.state, 'completed', 'tamamlanan satır çizilmedi');
+        assert.equal(done.label, stateText('completed'), 'tamamlanan satır etiketi sözlükle uyuşmuyor');
+        assert.ok(done.open && done.reveal && done.remove && !done.cancel, 'tamamlanan satırın eylemleri yanlış');
+        assert.ok(done.text.includes('MB'), `tamamlanan satır boyut göstermiyor: ${JSON.stringify(done.text)}`);
+        const cancelled = byId['dl-ui-cancel'];
+        assert.equal(cancelled?.state, 'cancelled', 'iptal satırı çizilmedi');
+        assert.equal(cancelled.label, stateText('cancelled'), 'iptal satırı etiketi sözlükle uyuşmuyor');
+        assert.ok(cancelled.remove && !cancelled.cancel && !cancelled.open && !cancelled.reveal, 'iptal satırının eylemleri yanlış');
+
+        const second = await probe(`(async () => {
+          const wait = async (fn, ms = 6000) => {
+            const deadline = Date.now() + ms;
+            while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+            return false;
+          };
+          const row = document.querySelector('[data-download-id="dl-ui-cancel"]');
+          const remove = row?.querySelector('[data-download-remove]');
+          if (!remove) return { ok: false, reason: 'kaldırma düğmesi yok' };
+          remove.click();
+          const gone = await wait(() => !document.querySelector('[data-download-id="dl-ui-cancel"]'));
+          const kept = document.querySelectorAll('[data-download-row]').length;
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          const closed = await wait(() => !document.querySelector('[data-downloads-panel]'));
+          await new Promise((r) => setTimeout(r, 250));
+          return { ok: gone && closed, gone, closed, kept, overlays: (document.documentElement.dataset.overlays ?? '').trim() };
+        })()`);
+        assert.ok(second?.ok, `panel satır kaldırma ya da Escape ile kapanmadı: ${JSON.stringify(second)}`);
+        assert.equal(second.kept, 3, 'kaldırma sonrası satır sayısı yanlış');
+        assert.ok(/^0(\s|$)/.test(second.overlays), `panel kapanınca overlay kaydı kaldı: ${second.overlays}`);
+        const history = store.get().downloads ?? [];
+        assert.ok(!history.some((row) => row.id === 'dl-ui-cancel'), 'kaldırılan satır geçmişte kaldı');
+        assert.ok(history.some((row) => row.id === 'dl-ui-done'), 'geçmişteki diğer satırlar düştü');
+        assert.ok(await until(() => tabs.attached != null), 'panel kapanınca gömülü sayfa geri gelmedi');
+      } finally {
+        tabs.close(opened.id);
+        await probe(`(async () => { location.hash = '#/hub'; await new Promise((r) => setTimeout(r, 300)); return true; })()`);
+        store.update((data) => { data.downloads = before; });
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    /* 1.2.0: bul çubuğu. Ctrl+F çubuğu açar, yazılan sorgu sayfadaki eşleşmeleri sayar, Enter ve
+       Shift+Enter sayaçta gezdirir, Escape çubuğu kapatır. Çubuk gömülü görünümün dışında kaldığı
+       için sayfa kenara çekilmez (overlay sayacı sıfır kalır). */
+    await check('browser: Ctrl+F find bar counts matches and steps through them', async () => {
+      const dict = require(`../shared/locales/${lang.currentLang()}.json`);
+      tabs.disposeAll();
+      const html = '<!doctype html><meta charset="utf-8"><body><p>novus alpha novus beta novus gamma novus delta novus omega</p></body>';
+      const tab = tabs.createTab(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`, { activate: true });
+      assert.ok(tab?.id, `sekme açılamadı: ${JSON.stringify(tab)}`);
+      const wc = tabs.viewOf(tab.id).webContents;
+      try {
+        const ready = Date.now() + 8000;
+        while (Date.now() < ready) {
+          if (!wc.isLoading() && (await wc.executeJavaScript('document.readyState').catch(() => '')) === 'complete') break;
+          await new Promise((resolve) => setTimeout(resolve, 60));
+        }
+        const first = await probe(`(async () => {
+          const wait = async (fn, ms = 9000) => {
+            const deadline = Date.now() + ms;
+            while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+            return false;
+          };
+          const setValue = (input, value) => {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+            setter.call(input, value);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          };
+          location.hash = '#/browser';
+          if (!await wait(() => document.querySelector('[data-tab-host]'))) return { ok: false, reason: 'tarayıcı çizilmedi' };
+          if (!await wait(() => document.querySelector('[data-tab-id]'))) return { ok: false, reason: 'sekme şeridi çizilmedi' };
+          if (document.querySelector('[data-find-bar]')) return { ok: false, reason: 'çubuk önceden açık' };
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
+          if (!await wait(() => document.querySelector('[data-find-bar]'))) return { ok: false, reason: 'Ctrl+F çubuğu açmadı' };
+          const input = document.querySelector('[data-find-input]');
+          if (!input) return { ok: false, reason: 'girdi yok' };
+          setValue(input, 'novus');
+          if (!await wait(() => document.querySelector('[data-find-count]')?.textContent?.trim() === '1/5')) return { ok: false, reason: 'sayaç 1/5 olmadı: ' + (document.querySelector('[data-find-count]')?.textContent ?? 'yok') };
+          const focused = document.activeElement === document.querySelector('[data-find-input]');
+          const firstCount = document.querySelector('[data-find-count]').textContent.trim();
+          input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+          if (!await wait(() => document.querySelector('[data-find-count]')?.textContent?.trim() === '2/5')) return { ok: false, reason: 'Enter sonraki eşleşmeye geçmedi: ' + (document.querySelector('[data-find-count]')?.textContent ?? 'yok') };
+          const secondCount = document.querySelector('[data-find-count]').textContent.trim();
+          input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }));
+          if (!await wait(() => document.querySelector('[data-find-count]')?.textContent?.trim() === '1/5')) return { ok: false, reason: 'Shift+Enter geri dönmedi: ' + (document.querySelector('[data-find-count]')?.textContent ?? 'yok') };
+          document.querySelector('[data-find-next]')?.click();
+          if (!await wait(() => document.querySelector('[data-find-count]')?.textContent?.trim() === '2/5')) return { ok: false, reason: 'sonraki düğmesi çalışmadı' };
+          return { ok: true, focused, firstCount, secondCount, prevDisabled: Boolean(document.querySelector('[data-find-prev]')?.disabled), overlays: (document.documentElement.dataset.overlays ?? '0').trim(), placeholder: document.querySelector('[data-find-input]')?.getAttribute('placeholder') ?? '' };
+        })()`);
+        assert.ok(first?.ok, `bul çubuğu: ${JSON.stringify(first)}`);
+        assert.ok(first.focused, 'Ctrl+F girdiye odaklanmadı');
+        assert.equal(first.firstCount, '1/5', 'ilk sayaç yanlış');
+        assert.equal(first.secondCount, '2/5', 'sonraki eşleşme sayacı yanlış');
+        assert.equal(first.placeholder, dict['find.placeholder'], 'bul girdisi yer tutucusu sözlükle uyuşmuyor');
+        assert.ok(first.overlays.startsWith('0'), `bul çubuğu overlay kaydetti: ${first.overlays}`);
+        assert.equal(first.prevDisabled, false, 'eşleşme varken önceki düğmesi kapalı');
+        assert.ok(tabs.attached != null, 'bul çubuğu gömülü sayfayı kenara aldı');
+        const second = await probe(`(async () => {
+          const wait = async (fn, ms = 6000) => {
+            const deadline = Date.now() + ms;
+            while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+            return false;
+          };
+          const setValue = (input, value) => {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+            setter.call(input, value);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          };
+          const input = document.querySelector('[data-find-input]');
+          if (!input) return { ok: false, reason: 'girdi kayboldu' };
+          setValue(input, 'zzzz');
+          const none = await wait(() => document.querySelector('[data-find-count]')?.textContent?.trim() === ${JSON.stringify(dict['find.none'])});
+          const noneText = document.querySelector('[data-find-count]')?.textContent?.trim() ?? '';
+          const disabled = Boolean(document.querySelector('[data-find-prev]')?.disabled);
+          if (!document.querySelector('[data-find-close]')) return { ok: false, reason: 'kapatma düğmesi yok', none };
+          input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          const closed = await wait(() => !document.querySelector('[data-find-bar]'));
+          await new Promise((r) => setTimeout(r, 200));
+          return { ok: none && closed, none, closed, noneText, disabled, overlays: (document.documentElement.dataset.overlays ?? '0').trim() };
+        })()`);
+        assert.ok(second?.ok, `bul çubuğu kapanmadı ya da boş sonuç yazmadı: ${JSON.stringify(second)}`);
+        assert.equal(second.noneText, dict['find.none'], 'eşleşme yok metni sözlükle uyuşmuyor');
+        assert.equal(second.disabled, true, 'eşleşme yokken önceki düğmesi açık');
+        assert.ok(second.overlays.startsWith('0'), `bul çubuğu kapanınca overlay kaldı: ${second.overlays}`);
+        const cleared = await probe(`(async () => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
+          await new Promise((r) => setTimeout(r, 250));
+          const input = document.querySelector('[data-find-input]');
+          return { opened: Boolean(document.querySelector('[data-find-bar]')), value: input?.value ?? '' };
+        })()`);
+        assert.ok(cleared?.opened, 'Ctrl+F ikinci kez çalışmadı');
+        assert.equal(cleared.value, 'zzzz', 'çubuk son sorguyu hatırlamadı');
+      } finally {
+        tabs.close(tab.id);
+        await probe(`(async () => { location.hash = '#/hub'; await new Promise((r) => setTimeout(r, 300)); return true; })()`);
+      }
+    });
+
+    /* 1.2.0: sabit sekme ve sessize alma, gerçek arayüzden. Sağ tık menüsünden sabitlenen sekme
+       şeridin soluna geçer, kapat düğmesini kaybeder, orta tıkla kapanmaz; araç çubuğundaki
+       hoparlör düğmesi etkin sekmenin sesini main'e kadar kapatır. */
+    await check('browser: pinned tabs sit left and mute toggles from the toolbar', async () => {
+      const dict = require(`../shared/locales/${lang.currentLang()}.json`);
+      tabs.disposeAll();
+      const first = tabs.createTab('about:blank', { title: 'Bir', activate: true });
+      const second = tabs.createTab('about:blank', { title: 'İki' });
+      const third = tabs.createTab('about:blank', { title: 'Üç' });
+      assert.ok(first?.id && second?.id && third?.id, 'sekmeler açılamadı');
+      try {
+        const pin = await probe(`(async () => {
+          const wait = async (fn, ms = 9000) => {
+            const deadline = Date.now() + ms;
+            while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+            return false;
+          };
+          const row = (id) => document.querySelector('[data-view="browser"] [data-tab-layout] [data-tab-id="' + id + '"]');
+          location.hash = '#/browser';
+          if (!await wait(() => row(${first.id}) && row(${second.id}) && row(${third.id}))) return { ok: false, reason: 'sekmeler çizilmedi' };
+          if (!row(${second.id}).querySelector('[data-tab-close]')) return { ok: false, reason: 'kapat düğmesi baştan yok' };
+          row(${second.id}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 180, clientY: 180 }));
+          if (!await wait(() => document.querySelector('[data-tab-menu]'))) return { ok: false, reason: 'menü açılmadı' };
+          const labels = [...document.querySelectorAll('[data-tab-menu] [data-menu-action]')].map((el) => el.getAttribute('data-menu-action'));
+          if (!labels.includes('pin') || !labels.includes('mute')) return { ok: false, reason: 'menüde sabitle/sessize al yok', labels };
+          document.querySelector('[data-tab-menu] [data-menu-action="pin"]').click();
+          if (!await wait(() => row(${second.id})?.getAttribute('data-tab-pinned') === '1' && !document.querySelector('[data-tab-menu]'))) {
+            return { ok: false, reason: 'sekme sabitlenmedi', at: row(${second.id})?.getAttribute('data-tab-pinned') };
+          }
+          if (!await wait(() => document.querySelector('[data-view="browser"] [data-tab-layout] [data-tab-id]')?.getAttribute('data-tab-id') === '${second.id}')) {
+            return { ok: false, reason: 'sabit sekme başa geçmedi', order: [...document.querySelectorAll('[data-view="browser"] [data-tab-layout] [data-tab-id]')].map((el) => el.getAttribute('data-tab-id')) };
+          }
+          if (row(${second.id}).querySelector('[data-tab-close]')) return { ok: false, reason: 'sabit sekmede kapat düğmesi kaldı' };
+          if (!row(${second.id}).querySelector('[data-tab-pin]')) return { ok: false, reason: 'sabitleme düğmesi yok' };
+          row(${second.id}).dispatchEvent(new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+          await new Promise((r) => setTimeout(r, 320));
+          if (!row(${second.id})) return { ok: false, reason: 'orta tık sabit sekmeyi kapattı' };
+          row(${second.id}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 180, clientY: 180 }));
+          if (!await wait(() => document.querySelector('[data-tab-menu] [data-menu-action="unpin"]'))) return { ok: false, reason: 'menüde sabitlemeyi kaldır yok' };
+          const pinnedMenuLabels = [...document.querySelectorAll('[data-tab-menu] [data-menu-action]')].map((el) => el.getAttribute('data-menu-action'));
+          if (pinnedMenuLabels.includes('close')) return { ok: false, reason: 'sabit menüde kapat var', pinnedMenuLabels };
+          document.querySelector('[data-tab-menu] [data-menu-action="unpin"]').click();
+          if (!await wait(() => row(${second.id}) && !row(${second.id}).getAttribute('data-tab-pinned') && !document.querySelector('[data-tab-menu]'))) {
+            return { ok: false, reason: 'sabitleme kalkmadı' };
+          }
+          return { ok: true, labels, pinnedMenuLabels, overlays: (document.documentElement.dataset.overlays ?? '0').trim() };
+        })()`);
+        assert.ok(pin?.ok, `sabit sekme arayüzü: ${JSON.stringify(pin)}`);
+        assert.ok(pin.labels.includes('pin') && pin.labels.includes('mute'), 'menüde yeni eylemler yok');
+        assert.equal(tabs.snapshot().tabs.find((tab) => tab.id === second.id)?.pinned, false, 'sabitleme main tarafta kalkmadı');
+        assert.ok(pin.overlays.startsWith('0'), `menü kapanınca overlay kaldı: ${pin.overlays}`);
+        const mute = await probe(`(async () => {
+          const wait = async (fn, ms = 6000) => {
+            const deadline = Date.now() + ms;
+            while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+            return false;
+          };
+          const row = (id) => document.querySelector('[data-view="browser"] [data-tab-layout] [data-tab-id="' + id + '"]');
+          row(${first.id})?.click();
+          /* Satır tıklaması main'e gidip geri döner; etkin işareti gelmeden düğmeye basmak başka sekmeyi susturur. */
+          if (!await wait(() => row(${first.id})?.getAttribute('data-tab-active') === '1' && document.querySelector('[data-tab-mute-toggle]'))) {
+            return { ok: false, reason: 'etkin sekme ilk sekmeye geçmedi', active: row(${first.id})?.getAttribute('data-tab-active') };
+          }
+          const before = document.querySelector('[data-tab-mute-toggle]')?.getAttribute('aria-label') ?? '';
+          document.querySelector('[data-tab-mute-toggle]').click();
+          if (!await wait(() => row(${first.id})?.getAttribute('data-tab-muted') === '1')) {
+            return { ok: false, reason: 'satır sessiz görünmedi', at: row(${first.id})?.getAttribute('data-tab-muted') };
+          }
+          const indicator = Boolean(row(${first.id})?.querySelector('[data-tab-mute]'));
+          const after = document.querySelector('[data-tab-mute-toggle]')?.getAttribute('aria-label') ?? '';
+          return { ok: true, before, after, indicator, muteAria: ${JSON.stringify(dict['tab.mute'])}, unmuteAria: ${JSON.stringify(dict['tab.unmute'])} };
+        })()`);
+        assert.ok(mute?.ok, `sessize alma arayüzü: ${JSON.stringify(mute)}`);
+        assert.equal(mute.before, dict['tab.mute'], 'araç çubuğu düğmesi sessiz etiketiyle başlamadı');
+        assert.equal(mute.after, dict['tab.unmute'], 'araç çubuğu düğmesi sessiz duruma geçmedi');
+        assert.ok(mute.indicator, 'sessiz sekmede satır göstergesi yok');
+        assert.equal(tabs.snapshot().tabs.find((tab) => tab.id === first.id)?.muted, true, 'sessize alma main tarafta işlenmedi');
+        assert.equal(tabs.viewOf(first.id).webContents.isAudioMuted(), true, 'sessize alma görünüme ulaşmadı');
+        assert.equal(tabs.viewOf(third.id).webContents.isAudioMuted(), false, 'diğer sekme de sustu');
+        const unmute = await probe(`(async () => {
+          const wait = async (fn, ms = 6000) => {
+            const deadline = Date.now() + ms;
+            while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+            return false;
+          };
+          const row = (id) => document.querySelector('[data-view="browser"] [data-tab-layout] [data-tab-id="' + id + '"]');
+          const button = row(${first.id})?.querySelector('[data-tab-mute]');
+          if (!button) return { ok: false, reason: 'satır sessize alma düğmesi yok' };
+          button.click();
+          const cleared = await wait(() => row(${first.id})?.getAttribute('data-tab-muted') !== '1');
+          return { ok: cleared, at: row(${first.id})?.getAttribute('data-tab-muted') };
+        })()`);
+        assert.ok(unmute?.ok, `satırdan ses geri açılamadı: ${JSON.stringify(unmute)}`);
+        assert.equal(tabs.snapshot().tabs.find((tab) => tab.id === first.id)?.muted, false, 'ses main tarafta açılmadı');
+        assert.equal(tabs.viewOf(first.id).webContents.isAudioMuted(), false, 'ses görünümde açılmadı');
+      } finally {
+        tabs.disposeAll();
+        await probe(`(async () => { location.hash = '#/hub'; await new Promise((r) => setTimeout(r, 300)); return true; })()`);
+      }
+    });
+
+    /* 1.2.0: reklam engelleyici 2.0, gerçek arayüzden. Etkin sitenin kalkanı izin listesini çevirir,
+       sekmenin engellenen istek sayısı araç çubuğunda rozet olarak belirir. */
+    await check('browser: site shield toggles the adblock allowlist and shows the tab counter', async () => {
+      const dict = require(`../shared/locales/${lang.currentLang()}.json`);
+      const savedAdBlock = JSON.parse(JSON.stringify(store.get().adBlock ?? {}));
+      tabs.disposeAll();
+      adblock.unallowHost('novus-ui-site.test');
+      adblock.reset();
+      try {
+        const tab = tabs.createTab('https://novus-ui-site.test/', { title: 'Kalkan', activate: true });
+        const wc = tabs.viewOf(tab.id).webContents;
+        /* Sayacı önce doldur: izinli olmayan bir sayfadan gelen iki engellenen istek rozeti doğurur. */
+        adblock.inspect('https://www.google-analytics.com/analytics.js', { type: 'script', pageHost: 'novus-ui-site.test', webContentsId: wc.id });
+        adblock.inspect('https://stats.g.doubleclick.net/r/1', { type: 'script', pageHost: 'novus-ui-site.test', webContentsId: wc.id });
+        const seen = await probe(`(async () => {
+          const wait = async (fn, ms = 7000) => {
+            const deadline = Date.now() + ms;
+            while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 60)); }
+            return false;
+          };
+          location.hash = '#/browser';
+          const wrap = () => document.querySelector('[data-adblock-site]');
+          const ready = await wait(() => wrap() && document.querySelector('[data-tab-layout]'));
+          if (!ready) return { ok: false, reason: 'kalkan görünmedi' };
+          const badge = () => document.querySelector('[data-tab-blocked]');
+          const counted = await wait(() => badge() && badge().getAttribute('data-tab-blocked') === '2');
+          return {
+            ok: counted,
+            host: wrap().getAttribute('data-site-host'),
+            allowed: wrap().getAttribute('data-site-allowed'),
+            toggleLabel: wrap().querySelector('[data-adblock-toggle]')?.getAttribute('aria-label') ?? '',
+            badge: badge()?.getAttribute('data-tab-blocked') ?? '',
+            badgeTitle: badge()?.getAttribute('title') ?? '',
+            overlays: document.documentElement.dataset.overlays ?? '0',
+          };
+        })()`);
+        assert.ok(seen?.ok, `sekme sayacı rozeti görünmedi: ${JSON.stringify(seen)}`);
+        assert.equal(seen.host, 'novus-ui-site.test', 'kalkan yanlış siteyi gösterdi');
+        assert.equal(seen.allowed, '0', 'site baştan izinli göründü');
+        assert.equal(seen.toggleLabel, dict['brw.blockSiteOn'], 'kalkan ipucu yanlış');
+        assert.equal(seen.badge, '2', 'engellenen sayısı rozeti yanlış');
+        assert.equal(seen.badgeTitle, dict['brw.blockCount'].replace('{count}', '2'), 'rozet ipucu yanlış');
+        assert.ok(String(seen.overlays).startsWith('0'), `kalkan katman sayacını kirletti: ${seen.overlays}`);
+
+        const on = await probe(`(async () => {
+          const wait = async (fn, ms = 7000) => {
+            const deadline = Date.now() + ms;
+            while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 60)); }
+            return false;
+          };
+          const wrap = () => document.querySelector('[data-adblock-site]');
+          wrap()?.querySelector('[data-adblock-toggle]')?.click();
+          const toggled = await wait(() => wrap()?.getAttribute('data-site-allowed') === '1');
+          return { ok: toggled, label: wrap()?.querySelector('[data-adblock-toggle]')?.getAttribute('aria-label') ?? '' };
+        })()`);
+        assert.ok(on?.ok, `kalkan izinli duruma geçmedi: ${JSON.stringify(on)}`);
+        assert.equal(on.label, dict['brw.blockSiteOff'], 'izinli kalkan ipucu yanlış');
+        assert.ok(adblock.status().allowlist.includes('novus-ui-site.test'), 'izin listesine yazılmadı');
+
+        const off = await probe(`(async () => {
+          const wait = async (fn, ms = 7000) => {
+            const deadline = Date.now() + ms;
+            while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 60)); }
+            return false;
+          };
+          const wrap = () => document.querySelector('[data-adblock-site]');
+          wrap()?.querySelector('[data-adblock-toggle]')?.click();
+          const toggled = await wait(() => wrap()?.getAttribute('data-site-allowed') === '0');
+          return { ok: toggled };
+        })()`);
+        assert.ok(off?.ok, `kalkan izinden çıkmadı: ${JSON.stringify(off)}`);
+        assert.equal(adblock.status().allowlist.includes('novus-ui-site.test'), false, 'izin listeden silinmedi');
+      } finally {
+        adblock.unallowHost('novus-ui-site.test');
+        adblock.reset();
+        store.update((data) => { data.adBlock = savedAdBlock; });
+        adblock.reload();
+        tabs.disposeAll();
+        await probe(`(async () => { location.hash = '#/hub'; await new Promise((r) => setTimeout(r, 300)); return true; })()`);
+      }
+    });
+
     /* The confirm → delete → history chain, walked through the real UI. Only the sandbox
        target can be cleaned here (see the `selftest-` id rule), so this exercises the
        destructive path for real without reaching for a user folder. */
@@ -4391,6 +5431,13 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           }, 45000)) return { ok: false, step: 'sched-run', atBefore };
           const schedLogRows = document.querySelectorAll('[data-sched-log-row]').length;
           const schedLogText = document.querySelector('[data-sched-log-row]')?.innerText ?? '';
+          const schedScanEl = document.querySelector('[data-sched-log-row] [data-sched-scan]');
+          const schedScan = schedScanEl?.getAttribute('data-sched-scan') ?? '';
+          const schedScanTotal = schedScanEl?.getAttribute('data-sched-scan-total') ?? '';
+          const schedDiskEl = document.querySelector('[data-sched-log-row] [data-sched-disk]');
+          const schedDisk = schedDiskEl?.getAttribute('data-sched-disk') ?? '';
+          const schedDiskPct = schedDiskEl?.getAttribute('data-sched-disk-pct') ?? '';
+          const diskToggle = Boolean(document.querySelector('[data-disk-snapshot-toggle]'));
           document.querySelector('[data-profile-add]').click();
           if (!await wait(() => document.querySelector('[data-prof-name]'), 4000)) return { ok: false, step: 'prof-dialog' };
           setInput(document.querySelector('[data-prof-name]'), 'Selftest Profil');
@@ -4414,12 +5461,17 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           if (!await wait(() => !document.querySelector('[data-profile-row]'), 5000)) return { ok: false, step: 'prof-remove' };
           location.hash = '#/hub';
           await new Promise((r) => setTimeout(r, 400));
-          return { ok: true, schedStatus, gpuRows, gpuStatuses, overflow0, overflowGpu, profOverflow, schedLogRows, schedLogText, rowText, profCountAfterAdd, activeAttr };
+          return { ok: true, schedStatus, gpuRows, gpuStatuses, overflow0, overflowGpu, profOverflow, schedLogRows, schedLogText, schedScan, schedScanTotal, schedDisk, schedDiskPct, diskToggle, rowText, profCountAfterAdd, activeAttr };
         })()`);
         assert.ok(result?.ok, `0.6.0 kartları doğrulanamadı: ${JSON.stringify(result)}`);
         assert.ok(['none', 'installed'].includes(result.schedStatus), 'zamanlanmış durum rozeti yok');
         assert.ok(result.gpuRows >= 0 && result.gpuStatuses.every((status) => ['current', 'check', 'outdated', 'unknown'].includes(status)), 'GPU durumu geçersiz');
         assert.ok(result.schedLogRows >= 1 && /128 B/.test(result.schedLogText), `zamanlanmış çalışma günlüğe yazılmadı: ${result.schedLogText}`);
+        assert.ok(['clean', 'caution', 'risk', 'severe'].includes(result.schedScan), `zamanlanmış tarama kararı okunmadı: ${result.schedScan}`);
+        assert.ok(/^\d+$/.test(result.schedScanTotal), `zamanlanmış tarama sayısı okunmadı: ${result.schedScanTotal}`);
+        assert.ok(/^[A-Z]:$/.test(result.schedDisk), `zamanlanmış disk sürücüsü okunmadı: ${result.schedDisk}`);
+        assert.ok(/^\d+$/.test(result.schedDiskPct) && Number(result.schedDiskPct) <= 100, `zamanlanmış disk doluluğu okunmadı: ${result.schedDiskPct}`);
+        assert.equal(result.diskToggle, true, 'disk anlık görüntüsü anahtarı kartta yok');
         assert.match(result.rowText, /novus-selftest-nope/);
         assert.ok(result.profCountAfterAdd >= 1, 'profil satırı yok');
         assert.equal(result.activeAttr, '0', 'olmayan süreç aktif göründü');
@@ -4557,6 +5609,14 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           const runBtn = () => document.querySelector('[data-repair-dialog-run]');
           const gated = runBtn()?.disabled === true;
           const hasAck = Boolean(document.querySelector('[data-repair-dialog-ack]'));
+          /* 1.2.0: the restore point box rides with the high-risk dialog, on by default, and can be toggled. */
+          const checkpointBox = document.querySelector('[data-repair-dialog-checkpoint]');
+          const hasCheckpoint = Boolean(checkpointBox);
+          const checkpointChecked = checkpointBox?.getAttribute('data-state') === 'checked';
+          checkpointBox?.click();
+          const checkpointOff = await wait(() => document.querySelector('[data-repair-dialog-checkpoint]')?.getAttribute('data-state') !== 'checked', 3000);
+          document.querySelector('[data-repair-dialog-checkpoint]')?.click();
+          const checkpointBack = await wait(() => document.querySelector('[data-repair-dialog-checkpoint]')?.getAttribute('data-state') === 'checked', 3000);
           runBtn()?.click();
           await new Promise((r) => setTimeout(r, 200));
           const stillOpen = Boolean(document.querySelector('[data-repair-dialog]'));
@@ -4570,6 +5630,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           document.querySelector('[data-repair-run="hosts-check"]').click();
           if (!await wait(() => document.querySelector('[data-repair-dialog]'))) return { ok: false, step: 'plain-dialog' };
           const plainNeedsAck = Boolean(document.querySelector('[data-repair-dialog-ack]'));
+          const plainCheckpoint = Boolean(document.querySelector('[data-repair-dialog-checkpoint]'));
           runBtn().click();
           if (!await wait(() => document.querySelector('[data-repair-report]'), 30000)) return { ok: false, step: 'report' };
           const status = document.querySelector('[data-repair-report]')?.getAttribute('data-repair-report-status');
@@ -4597,7 +5658,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           document.querySelector('[data-repair-clear]').click();
           if (!await wait(() => !document.querySelector('[data-repair-log-row]'))) return { ok: false, step: 'clear-log' };
           location.hash = '#/hub';
-          return { ok: true, total, badge, chips, elevated, moved, networkRows, high: high.length, gated, hasAck, stillOpen, cancelled, plainNeedsAck, status, reportLines, findings, exitText, rowBadge, lastLine, logRows, bulkEnabled, refusedStatus, rowStatus, overflow };
+          return { ok: true, total, badge, chips, elevated, moved, networkRows, high: high.length, gated, hasAck, hasCheckpoint, checkpointChecked, checkpointOff, checkpointBack, stillOpen, cancelled, plainNeedsAck, plainCheckpoint, status, reportLines, findings, exitText, rowBadge, lastLine, logRows, bulkEnabled, refusedStatus, rowStatus, overflow };
         })()`);
         assert.ok(flow?.ok, `Onar sayfası: ${JSON.stringify(flow)}`);
         assert.ok(flow.total >= 25, `katalog satırı ekrana düşmedi: ${flow.total}`);
@@ -4615,9 +5676,14 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         assert.ok(flow.networkRows >= 1 && flow.networkRows < flow.total, 'grup filtresi listeyi daraltmadı');
         assert.equal(flow.gated, true, 'ek onay verilmeden çalıştırma düğme açıktı');
         assert.equal(flow.hasAck, true, 'riskli satırda onay kutusu yok');
+        assert.equal(flow.hasCheckpoint, true, 'riskli satırda geri yükleme noktası kutusu yok');
+        assert.equal(flow.checkpointChecked, true, 'geri yükleme noktası kutusu varsayılan açık değil');
+        assert.equal(flow.checkpointOff, true, 'geri yükleme noktası kutusu kapanmadı');
+        assert.equal(flow.checkpointBack, true, 'geri yükleme noktası kutusu geri açılmadı');
         assert.equal(flow.stillOpen, true, 'pasif düğme diyaloğu kapatıp işlemi yaptı');
         assert.equal(flow.cancelled, 0, 'vazgeçilen onarım günlüğe düştü');
         assert.equal(flow.plainNeedsAck, false, 'salt okunur onarım da onay istiyor');
+        assert.equal(flow.plainCheckpoint, false, 'salt okunur onarımda geri yükleme noktası kutusu çıktı');
         assert.ok(['done', 'partial', 'failed'].includes(flow.status), `rapor durumu: ${flow.status}`);
         assert.ok(flow.reportLines >= 1, 'rapor içeriği çizilmedi');
         if (flow.status === 'done') assert.ok(flow.findings >= 1, 'denetim bulgusu çizilmedi');
@@ -4653,6 +5719,8 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           data.securityLog = [];
           data.securityRules = { hashes: [], ignored: [] };
         });
+        /* 1.2.0: seed one cheap hosts scan so the probe's own scan has a previous row to diff against. */
+        await security.scan({ ids: ['hosts'] });
         const flow = await probe(`(async () => {
           const wait = async (fn, ms = 70000) => {
             const deadline = Date.now() + ms;
@@ -4687,6 +5755,11 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           const badges = ['high', 'medium', 'low', 'info'].map((key) => document.querySelector('[data-security-count="' + key + '"]')?.innerText ?? '');
           const findingRows = findings().length;
           const emptyNote = Boolean(document.querySelector('[data-security-empty]'));
+          const diffEl = document.querySelector('[data-security-diff]');
+          const diffNew = diffEl?.getAttribute('data-security-diff-new') ?? '';
+          const diffResolved = diffEl?.getAttribute('data-security-diff-resolved') ?? '';
+          const diffText = diffEl?.innerText ?? '';
+          const newMarked = findings().filter((el) => el.getAttribute('data-security-new') === '1').length;
           const logRows = document.querySelectorAll('[data-security-log-row]').length;
           /* React settles one frame later than the click, so every read after a click has to wait. */
           document.querySelector('[data-security-filter="high"]')?.click();
@@ -4717,7 +5790,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           document.querySelector('[data-security-clear]').click();
           if (!await wait(() => !document.querySelector('[data-security-log-row]'))) return { ok: false, step: 'clear' };
           location.hash = '#/hub';
-          return { ok: true, allOn, scanLabel, deepOn, locked, verdict, score, layerRows, badges, findingRows, emptyNote, logRows, highRows, filterActive, hid, importEnabled, signature, overflow };
+          return { ok: true, allOn, scanLabel, deepOn, locked, verdict, score, layerRows, badges, findingRows, emptyNote, diffNew, diffResolved, diffText, newMarked, logRows, highRows, filterActive, hid, importEnabled, signature, overflow };
         })()`);
         assert.ok(flow?.ok, `Güvenlik Taraması kartı: ${JSON.stringify(flow)}`);
         assert.equal(flow.allOn, true, 'altı katman birden seçili başlamıyor');
@@ -4729,6 +5802,10 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         assert.equal(flow.layerRows, 2, `katman satır sayısı: ${flow.layerRows}`);
         assert.deepEqual(flow.badges.map((row) => (/[0-9]/.test(row) ? 1 : 0)), [1, 1, 1, 1], 'şiddet sayaçları çizilmedi');
         if (!flow.findingRows) assert.equal(flow.emptyNote, true, 'boş bulgu listesi açıklanmadı');
+        assert.match(flow.diffNew, /^\d+$/, `tarama farkı yeni sayısı okunmadı: ${flow.diffNew}`);
+        assert.match(flow.diffResolved, /^\d+$/, `tarama farkı kalkan sayısı okunmadı: ${flow.diffResolved}`);
+        assert.ok(flow.diffText.length > 0, 'tarama farkı satırı boş');
+        assert.ok(flow.newMarked <= Number(flow.diffNew), `yeni işaretli bulgu fark sayısını aşıyor: ${flow.newMarked}/${flow.diffNew}`);
         assert.ok(flow.highRows <= flow.findingRows, 'şiddet filtresi listeyi daraltmadı');
         assert.equal(flow.filterActive, '1', 'şiddet filtresi seçili görünmüyor');
         if (flow.findingRows) assert.equal(flow.hid, true, 'bulgu gizleme listeye düşmedi');
@@ -5319,7 +6396,11 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         `    sha512: ${crypto.createHash('sha512').update(payload).digest('base64')}`,
         `    size: ${payload.length}`,
         'notes: |',
-        '  selftest feed satırı',
+        '  ## selftest feed',
+        '  - **kalın** satır',
+        '  - `kod` parçası',
+        '',
+        '  düz paragraf',
       ].join('\n');
       /* Same bytes, same artifact, digest labelled the way GitHub labels an asset — the shape the
          shipped release feed answers with. Downloaded over http so the transfer itself hashes
@@ -5385,6 +6466,11 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           }
           const badge = document.querySelector('[data-update-state]')?.innerText.trim() ?? '';
           const notes = document.querySelector('[data-update-card]')?.innerText ?? '';
+          const notesEl = document.querySelector('[data-update-notes]');
+          const mdHeading = notesEl?.querySelector('h4, h5, h6')?.innerText.trim() ?? '';
+          const mdBold = notesEl?.querySelector('strong')?.innerText.trim() ?? '';
+          const mdCode = notesEl?.querySelector('code')?.innerText.trim() ?? '';
+          const mdItems = notesEl?.querySelectorAll('li').length ?? 0;
           document.querySelector('[data-update-download]').click();
           const armed = await wait(() => document.querySelector('[data-update-install]'), 25000);
           await new Promise((r) => setTimeout(r, 250));
@@ -5403,7 +6489,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           const urlValue = document.querySelector('[data-update-url]')?.value ?? '';
           location.hash = '#/hub';
           await new Promise((r) => setTimeout(r, 300));
-          return { ok: true, badge, notes, card, steps, blocked, overflow, fields, urlValue };
+          return { ok: true, badge, notes, mdHeading, mdBold, mdCode, mdItems, card, steps, blocked, overflow, fields, urlValue };
         })()`);
         assert.ok(result?.ok, `güncelleme kartı: ${JSON.stringify(result)}`);
         assert.equal(hits >= 2, true, 'manifest ya da paket istenmedi');
@@ -5420,6 +6506,10 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         assert.ok(result.badge === dict['update.available'] || newerRe.test(result.badge), `rozet yeni sürümü söylemiyor: ${result.badge}`);
         assert.ok(newerRe.test(result.notes), 'yeni sürüm kartta görünmüyor');
         assert.ok(/selftest feed/.test(result.notes), 'sürüm notları kartta yok');
+        assert.equal(result.mdHeading, 'selftest feed', `sürüm notu başlığı çizilmedi: ${result.mdHeading}`);
+        assert.equal(result.mdBold, 'kalın', `sürüm notu kalın kısmı çizilmedi: ${result.mdBold}`);
+        assert.equal(result.mdCode, 'kod', `sürüm notu kod parçası çizilmedi: ${result.mdCode}`);
+        assert.ok(result.mdItems >= 2, `sürüm notu maddeleri çizilmedi: ${result.mdItems}`);
         assert.ok(result.overflow && result.overflow.sw <= result.overflow.cw + 1, `güncelleme kartı yatay taşıyor: ${JSON.stringify(result.overflow)}`);
         assert.equal(store.get().settings.updateArmed, true, 'onay anahtarı kaydedilmedi');
 

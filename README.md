@@ -8,8 +8,11 @@ seçimi, 30 motorlu **derin arama**, **motor ekle / düzenle / kaldır**, gömü
 **grafik sürücüsü algılama + çevrimiçi denetim**, **oyun profilleri (otomatik algılama)**,
 **zamanlanmış temizlik + otomatik haftalık rapor**, **yedek içe/dışa aktarma**,
 **sistem raporu**, **sistem tepsisi**, **sekme ayırma** (sürükleme veya `Ctrl Shift D`),
-**Türkçe/İngilizce arayüz**, **Novus içinden güncelleme + kapanışta kurulum**, **açık sekmeleri
-bir sonraki açılışa taşıma**, **tek `.exe` kurulum paketi** ve **Novus Stream** entegrasyonu.
+**indirme yöneticisi**, **sayfada bul** (`Ctrl F`), **sabitlenen ve sessize alınan sekmeler**,
+**onarım öncesi geri yükleme noktası**, **zamanlanmış güvenlik taraması + haftalık disk anlık
+görüntüsü**, **hazır tasarım profilleri**, **Türkçe/İngilizce arayüz**, **Novus içinden
+güncelleme + kapanışta kurulum**, **açık sekmeleri bir sonraki açılışa taşıma**,
+**tek `.exe` kurulum paketi** ve **Novus Stream** entegrasyonu.
 
 Elektron + React 19 + Vite + Tailwind CSS v4 + shadcn/ui + Framer Motion · 500 parçalık
 Novus ikon seti.
@@ -30,7 +33,7 @@ Geliştirme döngüsü:
 ```powershell
 npm run watch:renderer   # vite build --watch             → npm start ayrı pencerede
 npm run dev:live         # vite dev server + electron (--server=http://localhost:5199)
-npm run selftest         # başsız doğrulama (99 kontrol)
+npm run selftest         # başsız doğrulama (109 kontrol)
 npm run shot             # sayfaların + 5 sekme yapısının ekran görüntüsünü shots/'e yaz
 npm run shot tabs        # yalnızca browser-pills/chrome/compact/vertical/switcher.png
 npm run shot omni list   # öneri paneli ve liste görünümü varyantları
@@ -72,7 +75,11 @@ Sekmeler **sürüklenip bırakılarak sıralanır** (tüm yapılarda) ve **orta 
 diğerlerini kapat) ve **tam ekran** düğmesi eklendi — ayrıntısı `## Tarayıcı tam ekranı
 (0.7.0)` altında. 0.8.0'da sekme şeritten **aşağıdaki bırakma alanına sürüklenerek ayrı bir
 pencereye** alınır (sayfa yeniden yüklenmez, odaklanınca Novus geri çağırılır) — ayrıntısı
-`## Sistem tepsisi, sekme ayırma, haftalık rapor (0.8.0)` altında.
+`## Sistem tepsisi, sekme ayırma, haftalık rapor (0.8.0)` altında. 1.2.0'da araç çubuğuna
+**indirme yöneticisi** (canlı ilerleme, duraklat/sürdür/iptal, aç / klasörde göster, geçmiş),
+**sayfada bul** (`Ctrl F`) şeridi, **sekme sabitleme ve sekme başına sessize alma** ile
+**site başına reklam engeli** anahtarı eklendi — ayrıntısı `## 1.2.0: indirmeler, sayfada bul,
+sabit sekmeler, güvenlik ve tasarım profilleri` altında.
 
 > **Girişler kalıcı mı?** Evet. Gömülü sayfalar `partition` olmadan yaratıldığı için
 > Electron'un **varsayılan kalıcı oturumunu** kullanır: çerezler, yerel depolama ve giriş
@@ -143,6 +150,8 @@ yoktur; aşağıdaki kartların tamamı **Onar** sayfasına taşındı
 - **Zamanlanmış temizlik** (0.6.0): haftalık Windows görevi (`NovusHaftalikTemizlik`)
   düşük riskli kullanıcı çöpünü temizler ve başlangıç `.reg` yedeklerini tazeler.
   (0.8.0) Aynı rutin artık **haftalık sistem raporunu** da `reports/` altına yazıyor.
+  (1.2.0) Üç hızlı **güvenlik katmanı** taranıp özeti günlük satırına işlenir; isteğe bağlı
+  **haftalık disk anlık görüntüsü** sabit disklerin doluluğunu aynı satıra yazar.
 
 > Silme yalnızca çöp klasörlerindedir ve iki kilit olmadan başlamaz: diyaloğun
 > kendisi **ve** "anladım" kutusu; yönetici adımında buna Windows'un UAC onayı
@@ -167,7 +176,8 @@ sürücü bazında durum + SSD/HDD ayrımı ve SSD TRIM anahtarı. `## Donanım 
 Steam; arama, favori, tek tıkla aç), **oyun kütüphanesi** (0.7.0), **uygulama güncelleme
 kartı** (0.9.0; 1.0.0'da kurulumu **kapanışa** alabiliyor), klavye haritası ve sıradaki sürüm kartları.
 **İkon Kütüphanesi** — 500 anahtarlık Novus ikon seti (12 grup) ve gerçek marka logoları.
-**Ayarlar** — Tema, **Tasarım Stüdyosu** (1.1.0: 80 arayüz ölçüsü), **reklam engelleyici** ve
+**Ayarlar** — Tema, **Tasarım Stüdyosu** (1.1.0: 80 arayüz ölçüsü; 1.2.0: altı hazır profil +
+dışa/içe aktarma), **reklam engelleyici** ve
 **ses yükseltici** (1.1.0), açılış davranışı (+ açılışta tepsi, 1.1.0), **arayüz dili** (0.9.0),
 **sekme oturumu** (1.0.0),
 hedef tarayıcı, **sekme yapısı seçici**, kısayol listesi, **arama motoru yönetimi**
@@ -979,6 +989,45 @@ kalan dilim çizilmez, "Diğer" kutusuna katılır.
   paylaşmadığını denetler; arayüz kontrolü ise 30 logonun gerçekten çizildiğini (decode olduğunu),
   her motorun kendi dosyasına bağlandığını ve üst çip şeridinde harfli plaka kalmadığını doğrular.
 
+## 1.2.0: indirmeler, sayfada bul, sabit sekmeler, güvenlik ve tasarım profilleri
+
+- **İndirme yöneticisi** (`src/main/downloads.js`): Paylaşılan oturuma tek bir `will-download`
+  kancası takılır; gömülü sekmelerde başlayan her indirme kullanıcının **İndirilenler** klasörüne
+  iner. Dosya adı Windows kurallarına göre temizlenir (`<>:"|?*` → `_`), çakışan adlar
+  `dosya (1).ext` olarak benzersizleştirilir. Araç çubuğundaki indirme düğmesi canlı ilerleme
+  rozetiyle paneli açar: dosya adı, hız, yüzde, **duraklat / sürdür / iptal**, bitenler için
+  **aç** ve **klasörde göster**. Son 40 kayıt `novus-data.json` içinde saklanır; tamamlanan ya da
+  bozulan indirme toast ile bildirilir. Panel açıkken gömülü sayfa overlay sayacıyla kenara alınır.
+- **Sayfada bul (`Ctrl F`)**: gerçek `findInPage` üzerinden eşleşme sayacı (`3/17`), önceki ve
+  sonraki eşleşme düğmeleri, `Enter` / `Shift Enter` ile adımlama, `Esc` ile kapatma.
+- **Sabitlenen + sessize alınan sekmeler**: Sekme menüsünden **sabitle**; sabit sekme şeridin
+  soluna taşınır, kapatma düğmesi gizlenir ve orta tıkla kapatma reddedilir (sabitlemeyi
+  kaldırınca eski davranışa döner). **Sessize al** `setAudioMuted` ile sekme başına çalışır ve
+  diğer sekmelerin sesini etkilemez. Sabitleme oturumla birlikte saklanır; sessize alma geçicidir.
+- **Site başına reklam engeli**: Şeritteki kalkan düğmesi bulunduğun siteyi `allowlist`'e ekler
+  ya da çıkarır; sekme başına **engellenen istek sayacı** canlı güncellenir.
+- **Onarım öncesi geri yükleme noktası**: Yüksek riskli onarım satırlarının onay diyaloğunda
+  **önceden işaretli** "Önce geri yükleme noktası oluştur" kutusu çıkar. Yönetici yetkisi ve
+  Sistem Koruması açıkken işlemden hemen önce `Checkpoint-Computer` çağrılır (açıklama düz
+  ASCII). Başarısız olsa bile onarım denenir; sonuç raporda ve geçmişte görünür. `--selftest`
+  altında gerçek nokta hiç oluşturulmaz.
+- **Zamanlanmış güvenlik nabzı**: Haftalık çalışma üç hızlı katmanı (`posture`, `startup`,
+  `hosts`) tarar; özet günlük satırına işlenir ve bulgu varsa tepsi bildirimi çıkar. Güvenlik
+  kartı yeni taramanın bir öncekine göre **yeni** ve **kalkan** bulgularını rozetler.
+- **Haftalık disk anlık görüntüsü**: Aynı çalıştırma sabit sürücülerin doluluk oranını tek bir
+  CIM sorgusuyla (klasör taraması yok) kaydeder — sürücü, toplam/boş ve yüzde. Karttaki
+  anahtarla açılıp kapanır; günlük satırında `disk: C: %76` çipi olarak görünür.
+- **Tasarım Stüdyosu profilleri**: Altı hazır profil (`midnight`, `paper`, `glass`, `neon`,
+  `dense`, `calm`) tüm ölçüleri tek tıkla değiştirir. **Dışa aktar** bir `novus-design` JSON
+  dosyası yazar; **İçe aktar** dosyayı token tablosuna göre süzer, bilinmeyen/geçersiz satırları
+  sayıp atlar (`{count} geçersiz satır atlandı`). Dosya yolu kuralı yedekle aynıdır.
+- **Markdown sürüm notları**: Güncelleme kartındaki notlar artık düz metin değil, güvenli bir
+  React Markdown çiziciyle gösterilir (başlık, madde/numaralı liste, kalın, italik, satır içi kod,
+  kod bloğu, alıntı, ayraç, `http(s)` bağlantıları). Ham HTML asla işlenmez; `http/https`
+  dışındaki bağlantılar düz metin kalır. `latest.yml` içindeki `notes: |` bloğu Markdown
+  başlıklarını (`##`) ve paragraf aralarını korur — bu satırlar önce YAML yorumu sayılıp
+  düşürülüyordu.
+
 ## Komut paleti (Ctrl K)
 
 Tek kutudan dört iş yapılır; palet ekranın ortasında, arka plan karartmalı ve
@@ -1165,7 +1214,7 @@ eski `%APPDATA%\PCperform\pcperform-data.json` varsa bağlantılar/motorlar/ayar
 ## Doğrulama
 
 ```powershell
-npm run selftest    # === 99/99 passed ===
+npm run selftest    # === 109/109 passed ===
 npm run shot        # shots/{hub,browser,search,stream,boost,disk,launcher,icons,settings,palette}.png
                     # + browser-{pills,chrome,compact,vertical,switcher}.png
 npm run shot dropdown  # sekme yapısı menüsü: gömülü sayfa açıkken menüyü yutuyor mu
@@ -1184,6 +1233,7 @@ npm run shot update lang langgate  # 0.9.0: güncelleme kartı, dil kartı, ilk 
 npm run shot session updatequeued  # 1.0.0: sekme oturumu kartı, kurulum sırası
 npm run shot repair design adblock audio repairdialog  # 1.1.0: Onar sayfası, stüdyo, engelleyici, yükseltici, onay diyaloğu
 npm run shot diskring diskbars eaters security  # 1.1.0: halka/çubuk haritası, sistem yiyenler, tarama kartı
+npm run shot downloads  # 1.2.0: indirme paneli (tarayıcı sayfası; geçmiş satırları bellekte tohumlanır)
 ```
 
 **Çizilen sayfa denetlenir** (1.1.0): `--page=` değeri `src/main/index.js → SHOT_PAGES` listesinde
@@ -1354,15 +1404,21 @@ sözdizimi + sayaç), **%100 üstü ses yükselticiyi** (sekme başına + ana d�
 katmanlı Güvenlik Taraması'nı**, **yeniden çizilen disk haritasını** (üç görünüm, on analiz,
 anlık görüntü farkı, dışa aktarma) ve **30 resmî arama motoru karosunu** getirdi; yol haritasının
 dört maddesi (katalog metinleri, açılışta tepsi, yedek karşılaştırma, dar pencere) kapandı.
+1.2.0 **indirme yöneticisini** (paylaşılan oturuma tek kanca, duraklat/sürdür/iptal, 40
+kayıtlık geçmiş), **sayfada bul** şeridini (`Ctrl F`), **sabitlenen ve sessize alınan
+sekmeleri**, **site başına reklam engeli** anahtarını + sekme sayacını, **onarım öncesi geri
+yükleme noktasını**, **zamanlanmış güvenlik nabzını** (haftalık üç katman) ve **diff rozetlerini**,
+**haftalık disk anlık görüntüsünü**, **Tasarım Stüdyosu'nun altı hazır profilini** + dışa/içe
+aktarmayı ve güvenli çiziciyle **Markdown sürüm notlarını** getirdi.
 
 Sırada (Başlatıcı'daki yol haritası kartı 1.1.0 ile yalnız imza maddesini gösteriyor; kalanlar depo
 tarafı plan):
 
 1. **Kod imzalama sertifikası**: zaman damgası ayarı hazır; `CSC_LINK` bağlanınca çıkan
    paketler imzalı olur.
-2. **Paketi yeniden almak**: `build.files` tüm `src/**/*`'i aldığı için 1.1.0 modülleri
-   (`design/adblock/audio/repair/security`) asar'a girer; `npm run dist` koşulduktan sonra
-   `release/win-unpacked/Novus.exe --selftest` ile 99 doğrulamanın paketlenmiş hali de
+2. **Paketi yeniden almak**: `build.files` tüm `src/**/*`'i aldığı için 1.2.0 ile gelen
+   modüller (`downloads`, `markdown` dahil) asar'a girer; `npm run dist` koşulduktan sonra
+   `release/win-unpacked/Novus.exe --selftest` ile 109 doğrulamanın paketlenmiş hali de
    yeniden denetlenmelidir.
 3. **Reklam listelerini otomatik tazeleme**: hazır kural seti uygulamayla gelir; kullanıcının
    kendi indirdiği EasyList yedeğinin periyodik yenilenmesi bilinçli olarak elle bırakıldı

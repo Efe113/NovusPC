@@ -77,6 +77,9 @@ const OVERLAYS = {
   eaters: { route: 'disk', ui: ['--ui=eaters'], set: [] },
   // 1.1.0 (madde 8): the security card at the foot of Onar, photographed idle — no layer is started.
   security: { route: 'repair', ui: ['--ui=security'], set: [] },
+  // 1.2.0: the downloads panel over the browser page; the harness seeds a few history rows in
+  // memory and opens the panel through the real toolbar button.
+  downloads: { route: 'browser', ui: ['--ui=downloads'], set: [] },
 };
 // 'tabs' is not a route either: it shoots the browser page once per tab structure,
 // so the five layouts can be reviewed side by side.

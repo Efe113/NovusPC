@@ -4,6 +4,7 @@
 
 const { ipcMain, app, shell, dialog } = require('electron');
 const os = require('node:os');
+const fs = require('node:fs');
 const store = require('./store');
 const links = require('./links');
 const opener = require('./opener');
@@ -21,9 +22,11 @@ const health = require('./health');
 const backup = require('./backup');
 const adblock = require('./adblock');
 const audio = require('./audio');
+const downloads = require('./downloads');
 const repair = require('./repair');
 const security = require('./security');
 const report = require('./report');
+const design = require('./design');
 const tray = require('./tray');
 const update = require('./update');
 const lang = require('./lang');
@@ -253,12 +256,18 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, setWindowFullScreen, 
   ipcMain.handle('tabs:activate', (_event, { id }) => getTabs()?.activate(id));
   ipcMain.handle('tabs:reorder', (_event, { ids }) => getTabs()?.reorder(ids));
   ipcMain.handle('tabs:close', (_event, { id }) => getTabs()?.close(id));
+  /* Sabit sekme + sekme başına sessize alma (1.2.0). */
+  ipcMain.handle('tabs:setPinned', (_event, { id, pinned }) => getTabs()?.setPinned(id, pinned) ?? { ok: false });
+  ipcMain.handle('tabs:setMuted', (_event, { id, muted }) => getTabs()?.setMuted(id, muted) ?? { ok: false });
   ipcMain.handle('tabs:navigate', (_event, { id, url }) => getTabs()?.navigate(opener.normalizeUrl(url) || url, id));
   ipcMain.handle('tabs:back', () => getTabs()?.back());
   ipcMain.handle('tabs:forward', () => getTabs()?.forward());
   ipcMain.handle('tabs:reload', () => getTabs()?.reload());
   ipcMain.handle('tabs:stop', () => getTabs()?.stop());
   ipcMain.handle('tabs:zoom', (_event, { direction }) => getTabs()?.zoom(direction));
+  /* Bul sayfası (1.2.0): Ctrl+F çubuğu buradan iner; sonuç `tabs:found` olayıyla geri döner. */
+  ipcMain.handle('tabs:find', (_event, { id, text, options } = {}) => getTabs()?.find(text, { ...(options ?? {}), id }) ?? { ok: false, requestId: 0, matches: 0, activeMatchOrdinal: 0 });
+  ipcMain.handle('tabs:stopFind', (_event, { action } = {}) => getTabs()?.stopFind(action) ?? { ok: false });
   ipcMain.handle('tabs:bounds', (_event, bounds) => getTabs()?.setBounds(bounds));
   ipcMain.handle('tabs:detach', () => getTabs()?.detach());
   ipcMain.handle('tabs:reattach', () => getTabs()?.reattach());
@@ -443,6 +452,50 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, setWindowFullScreen, 
     return report.writeReport(target);
   });
 
+  /* Tasarım Stüdyosu profilleri (1.2.0): hazır profiller ve JSON profile dışa/içe aktarma.
+     `file` verilirse diyalog açılmaz; selftest bu yolu kullanır. İçe aktarma diske yazmaz:
+     doğrulanmış tasarım haritasını döndürür, kaydetmeyi kart normal ayar yolundan yapar. */
+  ipcMain.handle('design:presets', () => design.presets());
+  ipcMain.handle('design:export', async (_event, { file } = {}) => {
+    let target = typeof file === 'string' && file ? file : '';
+    if (!target) {
+      const res = await dialog.showSaveDialog({
+        title: 'Tasarım profilini dışa aktar',
+        defaultPath: `novus-tasarim-${new Date().toISOString().slice(0, 10)}.json`,
+        filters: [{ name: 'Novus tasarım profili', extensions: ['json'] }],
+      });
+      if (res.canceled || !res.filePath) return { canceled: true };
+      target = res.filePath;
+    }
+    try {
+      const doc = design.exportProfile(store.get().settings.design ?? {});
+      const text = `${JSON.stringify(doc, null, 2)}\n`;
+      fs.writeFileSync(target, text, 'utf8');
+      return { ok: true, file: target, bytes: Buffer.byteLength(text, 'utf8'), count: Object.keys(design.sanitize(doc.design)).length, format: doc.format };
+    } catch (err) {
+      return { error: String(err?.message ?? err) };
+    }
+  });
+  ipcMain.handle('design:import', async (_event, { file } = {}) => {
+    let target = typeof file === 'string' && file ? file : '';
+    if (!target) {
+      const res = await dialog.showOpenDialog({
+        title: 'Tasarım profilini içe aktar',
+        filters: [{ name: 'Novus tasarım profili', extensions: ['json'] }],
+        properties: ['openFile'],
+      });
+      if (res.canceled) return { canceled: true };
+      target = res.filePaths[0];
+    }
+    try {
+      const parsed = design.importProfile(fs.readFileSync(target, 'utf8'));
+      if (!parsed.ok) return { error: parsed.error === 'json' ? 'Dosya geçerli bir JSON değil.' : 'Bu dosya bir Novus tasarım profili değil.' };
+      return { ok: true, file: target, design: parsed.design, count: parsed.count, rejected: parsed.rejected };
+    } catch (err) {
+      return { error: String(err?.message ?? err) };
+    }
+  });
+
   /* Reklam engelleyici (1.1.0): filter-list blocking for the embedded tabs. Every edit returns the
      fresh `status()` so the card repaints its counters from the same response. `importList` opens a
      picker when no path is given, because a downloaded EasyList stays wherever the user put it —
@@ -454,6 +507,10 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, setWindowFullScreen, 
   ipcMain.handle('adblock:addRule', (_event, { rule } = {}) => adblock.addRule(rule));
   ipcMain.handle('adblock:removeRule', (_event, { rule } = {}) => adblock.removeRule(rule));
   ipcMain.handle('adblock:removeList', (_event, { file } = {}) => adblock.removeList(file));
+  /* Reklam engelleyici 2.0 (1.2.0): site başına izin listesi. Tarayıcı araç çubuğundaki kalkan
+     etkin sitenin alan adını buraya gönderir; yanıt taze `status()` içerir. */
+  ipcMain.handle('adblock:allowHost', (_event, { host } = {}) => adblock.allowHost(host));
+  ipcMain.handle('adblock:unallowHost', (_event, { host } = {}) => adblock.unallowHost(host));
   ipcMain.handle('adblock:test', (_event, { url, pageUrl } = {}) => adblock.test(url, pageUrl));
   ipcMain.handle('adblock:importList', async (_event, { file } = {}) => {
     let target = typeof file === 'string' ? file : null;
@@ -482,12 +539,24 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, setWindowFullScreen, 
   ipcMain.handle('audio:read', async (_event, { id } = {}) => audio.read(id));
   ipcMain.handle('audio:recheck', () => audio.recheck());
 
+  /* İndirme yöneticisi (1.2.0): will-download kancası src/main/downloads.js içinde kurulur; buradaki
+     her komut taze listeyi döndürür, böylece panel tek yanıttan yeniden çizilir. Açma ve klasörde
+     gösterme yalnızca kayıtlı id ile çalışır — arayüz ana sürece adres gönderemez. */
+  ipcMain.handle('downloads:list', () => downloads.list());
+  ipcMain.handle('downloads:pause', (_event, { id } = {}) => downloads.pause(id));
+  ipcMain.handle('downloads:resume', (_event, { id } = {}) => downloads.resume(id));
+  ipcMain.handle('downloads:cancel', (_event, { id } = {}) => downloads.cancel(id));
+  ipcMain.handle('downloads:remove', (_event, { id } = {}) => downloads.remove(id));
+  ipcMain.handle('downloads:clear', () => downloads.clear());
+  ipcMain.handle('downloads:open', (_event, { id } = {}) => downloads.open(id));
+  ipcMain.handle('downloads:reveal', (_event, { id } = {}) => downloads.reveal(id));
+
   /* Onar sayfası (1.1.0, item 7): katalogdaki her onarım bir id ile çağrılır. Komut yolları
      src/main/repair.js içinde durur; arayüz ne bir çalıştırılabilir ad ne bir klasör gönderebilir.
      `confirm` her, `ack` riskli satırlarda ayrıca şarttır ve kapı motorun kendisindedir. */
   ipcMain.handle('repair:list', () => repair.list());
   ipcMain.handle('repair:stats', () => repair.stats());
-  ipcMain.handle('repair:run', (_event, { id, confirm, ack } = {}) => repair.run({ id, confirm, ack }));
+  ipcMain.handle('repair:run', (_event, { id, confirm, ack, checkpoint } = {}) => repair.run({ id, confirm, ack, checkpoint }));
   ipcMain.handle('repair:runSafe', (_event, { confirm } = {}) => repair.runSafe({ confirm }));
   ipcMain.handle('repair:history', () => repair.history());
   ipcMain.handle('repair:clearHistory', () => repair.clearHistory());

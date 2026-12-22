@@ -17,6 +17,11 @@
  *
  * Counting is in-memory; the lifetime total is flushed to the store at most every few seconds, so a
  * page that trips two hundred rules costs two hundred dictionary lookups and no disk access.
+ *
+ * 1.2.0 adds the per-site allowlist: a host the user exempted is never blocked and keeps its page
+ * unstyled, checked before the tables so an allowed site never reaches the regex lane or the tally.
+ * Blocked requests are also reported to a per-tab counter hook (`setTabCounter`) so the strip can
+ * count what each tab lost.
  */
 
 const fs = require('node:fs');
@@ -33,6 +38,10 @@ const tally = { blocked: 0, hosts: new Map(), dropped: 0, last: 0 };
 let attached = false;
 let flushTimer = null;
 let dirty = false;
+/** Site allowlist compiled to a Set, rebuilt with the tables (1.2.0). */
+let allowSet = new Set();
+/** Per-tab hit callback registered by src/main/tabs.js (1.2.0); null when nobody listens. */
+let tabCounter = null;
 
 const TOP_LIMIT = 40;
 const FLUSH_MS = 4000;
@@ -181,6 +190,39 @@ function hostHit(set, host) {
   }
 }
 
+/**
+ * Canonical form of a site the user exempted (1.2.0): a bare lowercase hostname. A pasted URL is
+ * reduced to its host, a leading `*.` and any trailing dot are dropped, and anything that is not a
+ * plain hostname comes back empty so it can never enter the list.
+ */
+function cleanHost(input) {
+  let raw = String(input ?? '').trim().toLowerCase();
+  if (!raw) return '';
+  if (raw.includes('://')) {
+    try {
+      raw = new URL(raw).hostname.toLowerCase();
+    } catch {
+      return '';
+    }
+  }
+  raw = raw.replace(/^\*\./, '').replace(/^\.+|\.+$/g, '');
+  if (!raw || raw.length > 120 || raw.includes('..')) return '';
+  if (!/^[a-z0-9.-]+$/.test(raw)) return '';
+  return raw;
+}
+
+/** The allowlist entry that covers `host` (a parent domain covers its subdomains), or ''. */
+function allowedHost(host) {
+  if (!host) return '';
+  if (!tables) reload();
+  return hostHit(allowSet, host);
+}
+
+/** True when the address itself sits on an allowed host. */
+function isAllowed(url) {
+  return Boolean(allowedHost(hostOf(url)));
+}
+
 function typeOf(details) {
   const t = String(details.resourceType ?? 'other').toLowerCase();
   return t === 'main_frame' ? 'document' : t === 'iframe' ? 'subdocument' : t;
@@ -221,7 +263,7 @@ function match(url, details = {}) {
 }
 
 function settings() {
-  return store.get().adBlock ?? { enabled: true, total: 0, custom: [], lists: [] };
+  return store.get().adBlock ?? { enabled: true, total: 0, custom: [], lists: [], allowlist: [] };
 }
 
 function enabled() {
@@ -246,6 +288,7 @@ function reload() {
   }
   texts.push((doc.custom ?? []).join('\n'));
   tables = compile(texts);
+  allowSet = new Set((doc.allowlist ?? []).map(cleanHost).filter(Boolean));
   return tables;
 }
 
@@ -305,7 +348,7 @@ function attach() {
 function describe(details) {
   const pageHost = hostOf(details.initiator || details.documentUrl || '');
   const same = pageHost && pageHost === hostOf(details.url);
-  return { type: typeOf(details), thirdParty: pageHost ? !same : false };
+  return { type: typeOf(details), thirdParty: pageHost ? !same : false, pageHost, webContentsId: details.webContentsId };
 }
 
 /**
@@ -316,9 +359,17 @@ function describe(details) {
  */
 function inspect(url, details = {}) {
   if (!enabled()) return false;
+  const pageHost = details.pageHost !== undefined ? details.pageHost : hostOf(details.initiator || details.documentUrl || '');
+  /* İzin listesi (1.2.0): the user's exemption beats every rule, for requests the site makes and for
+     anything loaded into it. Checked before the tables so an allowed page is one suffix lookup and
+     never reaches the regex lane or the tally. */
+  if (allowedHost(hostOf(url)) || allowedHost(pageHost)) return false;
   const hit = match(url, details);
   if (!hit) return false;
   bump(hit.host);
+  if (typeof tabCounter === 'function' && details.webContentsId != null) {
+    try { tabCounter(details.webContentsId); } catch { /* a closed tab must not break the request path */ }
+  }
   return true;
 }
 
@@ -330,6 +381,10 @@ function cosmeticCss() {
 
 function applyCosmetics(webContents) {
   if (!enabled()) return false;
+  /* İzin listesi (1.2.0): an allowed site keeps its page exactly as authored. */
+  try {
+    if (allowedHost(hostOf(webContents.getURL()))) return false;
+  } catch { /* a destroyed view is simply not dressed */ }
   const css = cosmeticCss();
   if (!css) return false;
   try {
@@ -357,6 +412,8 @@ function status() {
        each line, and one response per paint is cheaper than a second handler for the same facts. */
     customRules: [...(doc.custom ?? [])],
     listFiles: [...(doc.lists ?? [])],
+    /* Canonical hosts only, so the strip can compare the active hostname directly (1.2.0). */
+    allowlist: (doc.allowlist ?? []).map(cleanHost).filter(Boolean),
     dropped: tables.dropped,
     read: tables.read,
     builtInFile: BUILTIN_FILE,
@@ -429,14 +486,53 @@ function removeList(file) {
   return { ok: true, ...status() };
 }
 
+/** Exempt a site from every rule (1.2.0). Answers with the whole `status()` like every edit. */
+function allowHost(input) {
+  const host = cleanHost(input);
+  if (!host) return { error: 'Site adresi geçerli değil.' };
+  const list = (settings().allowlist ?? []).map(cleanHost).filter(Boolean);
+  if (!list.includes(host)) list.unshift(host);
+  store.update((data) => {
+    data.adBlock = { ...settings(), allowlist: list.slice(0, 200) };
+  });
+  reload();
+  return { ok: true, host, ...status() };
+}
+
+function unallowHost(input) {
+  const host = cleanHost(input);
+  if (!host) return { error: 'Site adresi geçerli değil.' };
+  /* Kapatılan alan adını kapsayan üst kayıt da düşer; yoksa düğme "kapalı" görünürken alt alan adı
+     izinli kalırdı (1.2.0). */
+  const list = (settings().allowlist ?? [])
+    .map(cleanHost)
+    .filter((item) => item && item !== host && !host.endsWith(`.${item}`));
+  store.update((data) => {
+    data.adBlock = { ...settings(), allowlist: list };
+  });
+  reload();
+  return { ok: true, host, ...status() };
+}
+
 /** Dry run for the settings card: what would happen to this address, without touching the network. */
 function test(url, pageUrl = '') {
   if (!tables) reload();
   const target = String(url ?? '').trim();
   if (!/^https?:\/\//i.test(target)) return { error: 'Bir http(s) adresi yaz.' };
   const pageHost = hostOf(pageUrl);
-  const hit = match(target, { thirdParty: pageHost ? pageHost !== hostOf(target) : false });
-  return { ok: true, blocked: Boolean(hit), rule: hit?.rule ?? '', host: hostOf(target) };
+  const targetHost = hostOf(target);
+  /* İzin listesi (1.2.0): kuru deneme canlı kancayla aynı soruyu yanıtlar — izinli bir site ne
+     hedefken ne de sayfa olarak engellenir. */
+  if (allowedHost(targetHost) || allowedHost(pageHost)) {
+    return { ok: true, blocked: false, rule: '', host: targetHost, allowed: true };
+  }
+  const hit = match(target, { thirdParty: pageHost ? pageHost !== targetHost : false });
+  return { ok: true, blocked: Boolean(hit), rule: hit?.rule ?? '', host: targetHost, allowed: false };
+}
+
+/** Register the per-tab hit hook (1.2.0); pass null to detach it. */
+function setTabCounter(fn) {
+  tabCounter = typeof fn === 'function' ? fn : null;
 }
 
 function reset() {
@@ -458,6 +554,12 @@ module.exports = {
   removeRule,
   importList,
   removeList,
+  allowHost,
+  unallowHost,
+  allowedHost,
+  isAllowed,
+  cleanHost,
+  setTabCounter,
   applyCosmetics,
   cosmeticCss,
   match,

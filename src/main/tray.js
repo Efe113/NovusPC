@@ -271,6 +271,7 @@ module.exports = {
   isQuitting,
   markQuitting,
   menuTemplate,
+  notify,
   refreshTrayMenu,
   shouldHideOnClose,
   showWindow,

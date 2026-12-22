@@ -159,13 +159,15 @@ function DetachedMark({ compact = false }) {
   );
 }
 
-/** Middle mouse button closes the tab (browser convention). */
-function auxClose(onClose, id) {
+/** Middle mouse button closes the tab (browser convention); a pinned tab ignores it (1.2.0). */
+function auxClose(onClose, tab) {
+  const id = tab.id;
   return {
     onAuxClick: (event) => {
       if (event.button !== 1) return;
       event.preventDefault();
       event.stopPropagation();
+      if (tab.pinned) return;
       onClose(id);
     },
     onMouseDown: (event) => {
@@ -178,6 +180,7 @@ function CloseButton({ onClose, className }) {
   return (
     <button
       type="button"
+      data-tab-close="1"
       aria-label={tNow('tab.closeAria')}
       onClick={(event) => {
         event.stopPropagation();
@@ -192,6 +195,62 @@ function CloseButton({ onClose, className }) {
       <Icon name="close" size={11} />
     </button>
   );
+}
+
+/** Sabit sekme işareti (1.2.0): tıklamak sabitlemeyi kaldırır; satırda kapat düğmesinin yerini alır. */
+function PinMark({ tab, onPin, className }) {
+  return (
+    <button
+      type="button"
+      data-tab-pin={tab.id}
+      aria-label={tNow('tab.unpin')}
+      title={tNow('tab.pinnedTip')}
+      onClick={(event) => {
+        event.stopPropagation();
+        onPin?.(tab.id, false);
+      }}
+      className={cn(
+        'grid size-4 shrink-0 place-items-center rounded text-primary transition-colors hover:bg-primary/20 focus-visible:ring-2 focus-visible:ring-ring/60',
+        className,
+      )}
+    >
+      <Icon name="pin" size={11} />
+    </button>
+  );
+}
+
+/** Sekme başına sessize alma (1.2.0): sessizken sürekli görünür, açıkken hover'da belirir. */
+function MuteButton({ tab, onMute, className }) {
+  const muted = Boolean(tab.muted);
+  return (
+    <button
+      type="button"
+      data-tab-mute={tab.id}
+      data-muted={muted ? '1' : '0'}
+      aria-label={muted ? tNow('tab.unmute') : tNow('tab.mute')}
+      title={muted ? tNow('tab.unmute') : tNow('tab.mute')}
+      onClick={(event) => {
+        event.stopPropagation();
+        onMute?.(tab.id, !muted);
+      }}
+      className={cn(
+        'grid size-4 shrink-0 place-items-center rounded transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60',
+        muted ? 'text-primary' : 'text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100',
+        className,
+      )}
+    >
+      <Icon name={muted ? 'volume-x' : 'volume'} size={12} />
+    </button>
+  );
+}
+
+/** Sekme satırının 1.2.0 işaretleri: veri öznitelikleri testin ve stillerin ortak dili. */
+function tabMarks(tab, activeId) {
+  return {
+    'data-tab-pinned': tab.pinned ? '1' : undefined,
+    'data-tab-muted': tab.muted ? '1' : undefined,
+    'data-tab-active': tab.id === activeId ? '1' : undefined,
+  };
 }
 
 /** Tiny mock of each structure, used as the preview inside Settings. */
@@ -256,7 +315,7 @@ export function LayoutPreview({ layout, active = true }) {
  * Horizontal structures (pills / chrome / compact). `vertical` and `switcher`
  * render their own containers, because they change the page geometry.
  */
-export function TabStrip({ layout, tabs, activeId, onSelect, onClose, onNew, onMove, onContext, onDrag }) {
+export function TabStrip({ layout, tabs, activeId, onSelect, onClose, onNew, onMove, onContext, onDrag, onMute, onPin }) {
   const active = tabs.find((tab) => tab.id === activeId);
   const drag = useTabDrag({ onMove, onDrag });
 
@@ -269,10 +328,11 @@ export function TabStrip({ layout, tabs, activeId, onSelect, onClose, onNew, onM
               <button
                 type="button"
                 data-tab-id={tab.id}
+                {...tabMarks(tab, activeId)}
                 onClick={() => onSelect(tab.id)}
                 onContextMenu={(event) => onContext?.(event, tab)}
                 {...drag.props(tab)}
-                {...auxClose(onClose, tab.id)}
+                {...auxClose(onClose, tab)}
                 aria-label={TabTitle(tab)}
                 className={cn(
                   'relative grid size-7 shrink-0 place-items-center rounded-md transition-colors',
@@ -282,6 +342,16 @@ export function TabStrip({ layout, tabs, activeId, onSelect, onClose, onNew, onM
                 )}
               >
                 {tab.detached ? <DetachedMark compact /> : null}
+                {tab.pinned ? (
+                  <span data-tab-pinned-mark title={tNow('tab.pinnedTip')} className="absolute -left-0.5 -top-0.5 z-10 grid size-3.5 place-items-center rounded-full bg-primary/25 text-primary ring-1 ring-primary/60">
+                    <Icon name="pin" size={8} />
+                  </span>
+                ) : null}
+                {tab.muted ? (
+                  <span data-tab-muted-mark title={tNow('tab.mutedMark')} className="absolute -bottom-0.5 -right-0.5 z-10 grid size-3.5 place-items-center rounded-full bg-card text-primary ring-1 ring-primary/50">
+                    <Icon name="volume-x" size={8} />
+                  </span>
+                ) : null}
                 {tab.id === activeId ? (
                   <motion.span layoutId="tab-active" className="absolute inset-0 rounded-md bg-accent ring-1 ring-border/80" />
                 ) : null}
@@ -316,11 +386,12 @@ export function TabStrip({ layout, tabs, activeId, onSelect, onClose, onNew, onM
           <motion.div
             key={tab.id}
             data-tab-id={tab.id}
+            {...tabMarks(tab, activeId)}
             layout
             initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
             {...drag.props(tab)}
-            {...auxClose(onClose, tab.id)}
+            {...auxClose(onClose, tab)}
             onClick={() => onSelect(tab.id)}
             onContextMenu={(event) => onContext?.(event, tab)}
             title={`${TabTitle(tab)}\n${tab.url}\n${tNow('tab.dragTips')}`}
@@ -346,7 +417,10 @@ export function TabStrip({ layout, tabs, activeId, onSelect, onClose, onNew, onM
             <TabIcon tab={tab} />
             <span className="max-w-[180px] truncate">{TabTitle(tab)}</span>
             {tab.detached ? <DetachedMark /> : null}
-            <CloseButton onClose={() => onClose(tab.id)} className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100" />
+            <MuteButton tab={tab} onMute={onMute} />
+            {tab.pinned
+              ? <PinMark tab={tab} onPin={onPin} />
+              : <CloseButton onClose={() => onClose(tab.id)} className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100" />}
           </motion.div>
         ))}
         <Button
@@ -365,7 +439,7 @@ export function TabStrip({ layout, tabs, activeId, onSelect, onClose, onNew, onM
 }
 
 /** Left rail structure: titles plus urls, so 10+ tabs stay readable. */
-export function TabRail({ tabs, activeId, onSelect, onClose, onNew, onMove, onContext, onDrag }) {
+export function TabRail({ tabs, activeId, onSelect, onClose, onNew, onMove, onContext, onDrag, onMute, onPin }) {
   const drag = useTabDrag({ onMove, onDrag });
   return (
     <div className="flex h-full w-[210px] shrink-0 flex-col overflow-hidden rounded-xl bg-card/45 ring-1 ring-border/70">
@@ -383,9 +457,10 @@ export function TabRail({ tabs, activeId, onSelect, onClose, onNew, onMove, onCo
             key={tab.id}
             type="button"
             data-tab-id={tab.id}
+            {...tabMarks(tab, activeId)}
             layout
             {...drag.props(tab)}
-            {...auxClose(onClose, tab.id)}
+            {...auxClose(onClose, tab)}
             onClick={() => onSelect(tab.id)}
             onContextMenu={(event) => onContext?.(event, tab)}
             title={tNow('tab.dragTips')}
@@ -407,7 +482,10 @@ export function TabRail({ tabs, activeId, onSelect, onClose, onNew, onMove, onCo
               <span className="mt-0.5 block truncate text-[11px] opacity-60">{tab.url}</span>
             </span>
             {tab.detached ? <DetachedMark /> : null}
-            <CloseButton onClose={() => onClose(tab.id)} className="mt-0.5 opacity-0 group-hover:opacity-100" />
+            <MuteButton tab={tab} onMute={onMute} className="mt-0.5" />
+            {tab.pinned
+              ? <PinMark tab={tab} onPin={onPin} className="mt-0.5" />
+              : <CloseButton onClose={() => onClose(tab.id)} className="mt-0.5 opacity-0 group-hover:opacity-100" />}
           </motion.button>
         ))}
         {!tabs.length ? (
@@ -432,7 +510,7 @@ function Badge({ count }) {
  * Structure with no strip: one button, and a searchable switcher panel that
  * closes on Escape or a click anywhere outside it.
  */
-export function TabSwitcher({ tabs, activeId, onSelect, onClose, onNew, onCycle, onContext, onDrag }) {
+export function TabSwitcher({ tabs, activeId, onSelect, onClose, onNew, onCycle, onContext, onDrag, onMute, onPin }) {
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState('');
   const rootRef = useRef(null);
@@ -466,6 +544,7 @@ export function TabSwitcher({ tabs, activeId, onSelect, onClose, onNew, onCycle,
       <button
         type="button"
         data-tab-id={active?.id}
+        {...(active ? tabMarks(active, activeId) : {})}
         onClick={() => {
           setOpen((v) => !v);
           setFilter('');
@@ -516,7 +595,7 @@ export function TabSwitcher({ tabs, activeId, onSelect, onClose, onNew, onCycle,
                   tab.id === activeId ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/40',
                 )}
               >
-                <button type="button" data-tab-id={tab.id} className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => { onSelect(tab.id); setOpen(false); }} onContextMenu={(event) => onContext?.(event, tab)} {...auxClose(onClose, tab.id)}>
+                <button type="button" data-tab-id={tab.id} {...tabMarks(tab, activeId)} className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => { onSelect(tab.id); setOpen(false); }} onContextMenu={(event) => onContext?.(event, tab)} {...auxClose(onClose, tab)}>
                   <TabIcon tab={tab} size={14} />
                   <span className="min-w-0 flex-1 leading-tight">
                     <span className="block truncate">{TabTitle(tab)}</span>
@@ -524,7 +603,10 @@ export function TabSwitcher({ tabs, activeId, onSelect, onClose, onNew, onCycle,
                   </span>
                 </button>
                 {tab.detached ? <DetachedMark /> : null}
-                <CloseButton onClose={() => onClose(tab.id)} className="opacity-0 group-hover:opacity-100" />
+                <MuteButton tab={tab} onMute={onMute} />
+                {tab.pinned
+                  ? <PinMark tab={tab} onPin={onPin} />
+                  : <CloseButton onClose={() => onClose(tab.id)} className="opacity-0 group-hover:opacity-100" />}
               </div>
             ))}
             {!shown.length ? <p className="px-2 py-5 text-center text-[12px] text-muted-foreground">{tNow('tab.noMatch')}</p> : null}

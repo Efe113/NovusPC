@@ -17,6 +17,10 @@
  * the window rectangle are written back to the store on every change and reopened at boot.
  * Restored tabs keep their address in the strip but only load the page when they are looked at,
  * so reopening a session of eight tabs costs one request instead of eight.
+ *
+ * 1.2.0 adds pinned tabs (kept at the left of the strip and protected from closing) and a per-tab
+ * mute switch that reaches the view directly. The pin survives the session; mute is a moment's
+ * decision and starts unmuted on the next boot.
  */
 
 const { WebContentsView, BrowserWindow, Menu, screen } = require('electron');
@@ -75,6 +79,16 @@ class TabManager {
     /** True while the saved strip is being rebuilt: suppresses the deferred loads. */
     this.restoring = false;
     this.sessionTimer = null;
+    /** One debounced strip broadcast for the per-tab blocked counter (1.2.0). */
+    this.blockedTimer = null;
+    /* Reklam engelleyici (1.2.0): engellenen her istek, onu isteyen sekmenin sayacına yazılır.
+       Kanca burada bir kez kurulur; adblock sekme diye bir şey bilmez, yalnızca webContents id'sini
+       geri çağırır. */
+    adblock.setTabCounter((webContentsId) => {
+      const id = this.tabIdOf(webContentsId);
+      if (id != null) this.#countBlocked(id);
+      return id;
+    });
   }
 
   snapshot() {
@@ -94,6 +108,9 @@ class TabManager {
           loading: tab.view.webContents.isLoading(),
           crashed: tab.crashed,
           detached: this.detached.has(tab.id),
+          pinned: Boolean(tab.pinned),
+          muted: Boolean(tab.muted),
+          blocked: Number(tab.blocked) || 0,
           canGoBack: tab.view.webContents.canGoBack(),
           canGoForward: tab.view.webContents.canGoForward(),
         })),
@@ -103,6 +120,32 @@ class TabManager {
   #sync() {
     this.#scheduleSession();
     this.emit('tabs:changed', this.snapshot());
+  }
+
+  /** The strip id whose view is `webContentsId`, or null for a request from another process (1.2.0). */
+  tabIdOf(webContentsId) {
+    for (const [id, tab] of this.tabs) {
+      try {
+        if (tab.view.webContents.id === webContentsId) return id;
+      } catch { /* a destroyed view cannot be matched */ }
+    }
+    return null;
+  }
+
+  /* Sekme başına engellenen istek sayacı (1.2.0): her istekte olay yaymak yerine 350 ms'de bir toplu
+     yayın yapılır; 200 reklamlık bir sayfa şeridi 200 kez yeniden çizmez. Sayı belge değişince
+     sıfırlanır, böylece rozet o an açık sayfayı anlatır. */
+  #countBlocked(id) {
+    const tab = this.tabs.get(id);
+    if (!tab) return;
+    tab.blocked = (Number(tab.blocked) || 0) + 1;
+    if (this.blockedTimer) return;
+    this.blockedTimer = setTimeout(() => {
+      this.blockedTimer = null;
+      if (this.disposed || !this.tabs.size) return;
+      this.#sync();
+    }, 350);
+    this.blockedTimer.unref?.();
   }
 
   /* ------------------------------------------------------ tab session (1.0.0) */
@@ -119,7 +162,7 @@ class TabManager {
         .map((id) => this.tabs.get(id))
         .filter(Boolean)
         .slice(0, TAB_LIMIT)
-        .map((tab) => ({ url: tab.url || 'about:blank', title: tab.title || '' })),
+        .map((tab) => ({ url: tab.url || 'about:blank', title: tab.title || '', pinned: Boolean(tab.pinned) })),
       active: Math.max(0, index),
       at: Date.now(),
     };
@@ -172,11 +215,14 @@ class TabManager {
    */
   restoreSession() {
     const saved = (Array.isArray(store.get().session?.tabs) ? store.get().session.tabs : [])
-      .map((entry) => ({ url: String(entry?.url ?? '').trim(), title: String(entry?.title ?? '').trim() }))
+      .map((entry) => ({ url: String(entry?.url ?? '').trim(), title: String(entry?.title ?? '').trim(), pinned: Boolean(entry?.pinned) }))
       .filter((entry) => entry.url && RESTORABLE.test(entry.url))
       .slice(0, TAB_LIMIT);
     if (!saved.length) return { ok: false, reason: 'empty', restored: 0 };
     const active = Math.min(Math.max(0, Number(store.get().session?.active) || 0), saved.length - 1);
+    const activeEntry = saved[active];
+    /* Sabit sekmeler solda doğar (1.2.0); elle düzenlenmiş bir oturumda da sıra kuralı tutsun. */
+    const ordered = [...saved.filter((entry) => entry.pinned), ...saved.filter((entry) => !entry.pinned)];
 
     const ids = [];
     /* `restoring` stays up through the final activation, so the strip is rebuilt but no page is
@@ -185,12 +231,13 @@ class TabManager {
        therefore free until the user looks at one of them. */
     this.restoring = true;
     try {
-      saved.forEach((entry) => {
-        const res = this.createTab(entry.url, { defer: true, title: entry.title });
+      ordered.forEach((entry) => {
+        const res = this.createTab(entry.url, { defer: true, title: entry.title, pinned: entry.pinned });
         if (res?.id != null) ids.push(res.id);
       });
       if (!ids.length) return { ok: false, reason: 'blocked', restored: 0 };
-      this.activate(ids[Math.min(active, ids.length - 1)]);
+      const activeId = ids[Math.max(0, ordered.indexOf(activeEntry))] ?? ids[0];
+      this.activate(activeId);
     } finally {
       this.restoring = false;
     }
@@ -267,12 +314,13 @@ class TabManager {
         spellcheck: true,
       },
     });
-    const tab = { id, view, title: options.title || lang.t('tab.new'), url: target, favicon: '', crashed: false, pendingUrl: '' };
+    const tab = { id, view, title: options.title || lang.t('tab.new'), url: target, favicon: '', crashed: false, pendingUrl: '', pinned: Boolean(options.pinned), muted: Boolean(options.muted), blocked: 0 };
     this.tabs.set(id, tab);
     this.order.push(id);
+    if (tab.pinned) this.#leftPinned();
 
     const wc = view.webContents;
-    wc.setAudioMuted(false);
+    wc.setAudioMuted(tab.muted);
     /* Reklam engelleyici (1.1.0): the network rules cancel the request, this hides the empty frame the
        ad slot leaves behind. `dom-ready` fires for every new document, so each visited page is dressed
        again and a tab opened before a list was imported still picks the change up on its next load. */
@@ -302,6 +350,8 @@ class TabManager {
     });
     wc.on('did-navigate', (_e, navUrl) => {
       tab.url = navUrl;
+      /* Yeni belge, yeni sayım: engellenen istek rozeti yalnızca o an açık sayfayı anlatır (1.2.0). */
+      tab.blocked = 0;
       this.#sync();
     });
     wc.on('did-navigate-in-page', (_e, navUrl, isMainFrame) => {
@@ -313,6 +363,17 @@ class TabManager {
     wc.on('render-process-gone', () => {
       tab.crashed = true;
       this.#sync();
+    });
+    /* Bul sayfası (1.2.0): `findInPage` sonucu asenkron gelir; eşleşme sayısı ve etkin sıra arayüze
+       `tabs:found` olarak akar. Dinleyici webContents'e bağlıdır, sekme kapanınca kendiliğinden gider. */
+    wc.on('found-in-page', (_event, result) => {
+      this.emit('tabs:found', {
+        id,
+        requestId: result?.requestId ?? 0,
+        activeMatchOrdinal: result?.activeMatchOrdinal ?? 0,
+        matches: result?.matches ?? 0,
+        finalUpdate: Boolean(result?.finalUpdate),
+      });
     });
     // Popups (target=_blank, window.open) become Novus tabs instead of stray windows.
     wc.setWindowOpenHandler(({ url: targetUrl }) => {
@@ -359,8 +420,47 @@ class TabManager {
     const wanted = [...new Set(ids)].filter((id) => this.tabs.has(id));
     const rest = this.order.filter((id) => !wanted.includes(id));
     this.order = [...wanted, ...rest];
+    /* Sabit sekmeler hiçbir sıralamada sol uca geçemez (1.2.0). */
+    this.#leftPinned();
     this.#sync();
     return this.snapshot();
+  }
+
+  /* --------------------------------------- pinned tabs and per-tab mute (1.2.0) */
+
+  /** Sabit sekmeleri şeridin soluna toplar; iki grubun kendi iç sırası korunur. */
+  #leftPinned() {
+    const pinned = this.order.filter((id) => this.tabs.get(id)?.pinned);
+    if (!pinned.length) return;
+    const rest = this.order.filter((id) => !this.tabs.get(id)?.pinned);
+    this.order = [...pinned, ...rest];
+  }
+
+  /**
+   * Pin or unpin a tab. A pinned tab is kept at the left of the strip, and `close` refuses to
+   * drop it until it is unpinned — the strip hides its close button and middle click on it is a
+   * no-op.
+   * @returns {{ok: boolean, error?: string} & ReturnType<TabManager['snapshot']>}
+   */
+  setPinned(id, pinned) {
+    const tab = this.tabs.get(id);
+    if (!tab) return { ok: false, error: lang.t('tab.missing') };
+    tab.pinned = Boolean(pinned);
+    this.#leftPinned();
+    this.#sync();
+    return { ok: true, ...this.snapshot() };
+  }
+
+  /** Mute or unmute one tab at the view level; other tabs keep their own sound. */
+  setMuted(id, muted) {
+    const tab = this.tabs.get(id);
+    if (!tab) return { ok: false, error: lang.t('tab.missing') };
+    tab.muted = Boolean(muted);
+    try {
+      tab.view.webContents.setAudioMuted(tab.muted);
+    } catch { /* crashed renderer */ }
+    this.#sync();
+    return { ok: true, ...this.snapshot() };
   }
 
   /* --------------------------------------------------- tear-off windows (0.8.0) */
@@ -450,7 +550,8 @@ class TabManager {
       if (this.detached.get(id) !== child) return;
       this.detached.delete(id);
       this.#teardown(tab);
-      if (!this.disposed && this.tabs.has(id)) this.close(id);
+      /* Pencerenin kapatılması kullanıcının kendi kararı; sabit sekme de bu yolla kapanır. */
+      if (!this.disposed && this.tabs.has(id)) this.close(id, { force: true });
     });
 
     // Shortcuts the page would otherwise lose outside the Novus shell.
@@ -549,9 +650,12 @@ class TabManager {
     }
   }
 
-  close(id) {
+  close(id, options = {}) {
     const tab = this.tabs.get(id);
     if (!tab) return this.snapshot();
+    /* Sabit sekme kazayla kapanmaz (1.2.0): önce sabitleme kaldırılır. `force` yalnızca
+       disposeAll ve koparılmış pencerenin kapatılması gibi açık yollar içindir. */
+    if (tab.pinned && !options.force) return this.snapshot();
     // A torn-off tab is closed through its own window (the 'closed' handler is guarded
     // by the map lookup above, so deleting the entry first stops the recursion).
     const child = this.detached.get(id);
@@ -636,6 +740,45 @@ class TabManager {
     return Boolean(tab);
   }
 
+  /* --------------------------------------------------------- find in page (1.2.0) */
+
+  /**
+   * Sayfada metin arar. `options.fresh` yeni bir arama oturumu başlatır; `options.forward: false`
+   * geriye doğru adımlar. (Electron'un `findNext` bayrağı "yeni oturum başlat" demektir — adının
+   * tersine — bu yüzden köprü `fresh` diye konuşur.) Sonuç `tabs:found` olayıyla geri döner.
+   * @returns {{ok: boolean, id?: number, requestId?: number}}
+   */
+  find(text, options = {}) {
+    const id = options.id ?? this.activeId;
+    const tab = this.tabs.get(id);
+    if (!tab) return { ok: false, requestId: 0, activeMatchOrdinal: 0, matches: 0 };
+    const wc = tab.view.webContents;
+    const query = String(text ?? '');
+    if (!query) {
+      try {
+        wc.stopFindInPage('clearSelection');
+      } catch { /* crashed renderer */ }
+      return { ok: true, id, requestId: 0, activeMatchOrdinal: 0, matches: 0 };
+    }
+    const requestId = wc.findInPage(query, {
+      forward: options.forward !== false,
+      findNext: Boolean(options.fresh),
+      matchCase: Boolean(options.matchCase),
+    });
+    return { ok: true, id, requestId };
+  }
+
+  /** Vurguyu kaldırır (Escape / sekme değişimi). `action` Electron'un üç değerinden biri. */
+  stopFind(action = 'clearSelection') {
+    const allowed = action === 'keepSelection' || action === 'activateSelection' ? action : 'clearSelection';
+    const tab = this.tabs.get(this.activeId);
+    if (!tab) return { ok: false };
+    try {
+      tab.view.webContents.stopFindInPage(allowed);
+    } catch { /* crashed renderer */ }
+    return { ok: true };
+  }
+
   activeUrl() {
     return this.tabs.get(this.activeId)?.url ?? '';
   }
@@ -672,7 +815,7 @@ class TabManager {
   }
 
   disposeAll() {
-    for (const id of [...this.order]) this.close(id);
+    for (const id of [...this.order]) this.close(id, { force: true });
   }
 }
 

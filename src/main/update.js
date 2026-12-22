@@ -93,15 +93,17 @@ function parseYamlish(text) {
   let blockIndent = 0;
 
   for (const raw of String(text ?? '').split(/\r?\n/)) {
-    if (!raw.trim() || /^\s*#/.test(raw)) continue;
     const indent = raw.length - raw.trimStart().length;
     const line = raw.trim();
 
-    if (blockKey && indent >= blockIndent) {
-      out[blockKey] = `${out[blockKey]}${line}\n`;
-      continue;
+    /* 1.2.0: a `|` block is free text (release notes), so Markdown headings and blank lines
+       stay inside it — the comment/blank skip only applies to the YAML skeleton around it. */
+    if (blockKey) {
+      if (!line) { out[blockKey] = `${out[blockKey]}\n`; continue; }
+      if (indent >= blockIndent) { out[blockKey] = `${out[blockKey]}${line}\n`; continue; }
+      blockKey = null;
     }
-    blockKey = null;
+    if (!line || /^\s*#/.test(raw)) continue;
 
     if (/^files:$/.test(line)) { section = 'files'; continue; }
     if (indent === 0) section = '';

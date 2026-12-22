@@ -41,6 +41,7 @@ const DRIVE = (process.env.SystemDrive || 'C:').toUpperCase();
 const QUICK_MS = 25000;
 const SLOW_MS = 5 * 60 * 1000;
 const SFC_MS = 12 * 60 * 1000;
+const CHECKPOINT_MS = 2 * 60 * 1000;
 
 /** Rows kept in the log, newest first. */
 const LOG_MAX = 40;
@@ -774,6 +775,63 @@ async function inspectPaths() {
   };
 }
 
+/* ------------------------------------------------------------ restore point */
+
+/**
+ * System Restore checkpoint (1.2.0): offered before the four high-risk rows. Windows only keeps a
+ * checkpoint when System Protection is on and the caller is elevated, so every outcome — created,
+ * skipped for lack of rights, refused by the harness, failed — comes back as data instead of a throw.
+ * The description is forced to plain ASCII because `Checkpoint-Computer` writes it into the System
+ * event log, where a Turkish title from the console code page would read as mojibake.
+ */
+function checkpointDescription(title = '') {
+  const clean = String(title ?? '')
+    .replace(/ı/g, 'i')
+    .replace(/İ/g, 'I')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x20-\x7E]+/g, ' ')
+    .replace(/['"]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  return clean ? `Novus repair checkpoint - ${clean}` : 'Novus repair checkpoint';
+}
+
+/** One PowerShell command that never throws into node: the catch branch prints a marker instead. */
+function checkpointScript(description) {
+  const text = String(description ?? checkpointDescription()).replace(/'/g, "''");
+  return [
+    "$ErrorActionPreference='Stop'",
+    'try {',
+    `  Checkpoint-Computer -Description '${text}' -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop`,
+    "  'CHECKPOINT OK'",
+    '} catch {',
+    "  'CHECKPOINT ERROR ' + $_.Exception.Message",
+    '}',
+  ].join('\n');
+}
+
+async function checkpoint({ title } = {}) {
+  const description = checkpointDescription(title);
+  if (process.argv.includes('--selftest')) return { ok: false, reason: 'harness', description };
+  if (!(await cleaner.isAdmin())) {
+    return { ok: false, reason: 'admin', description, error: at({ tr: 'Yönetici yetkisi yok.', en: 'Administrator rights are missing.' }) };
+  }
+  const res = await power(checkpointScript(description), CHECKPOINT_MS);
+  const errLine = /CHECKPOINT ERROR (.+)/.exec(res.stdout)?.[1]?.trim() ?? '';
+  const tool = fromTool(res, 'Checkpoint-Computer');
+  const ok = tool.ok && !errLine && /CHECKPOINT OK/.test(res.stdout);
+  return {
+    ok,
+    reason: ok ? null : 'failed',
+    description,
+    at: Date.now(),
+    code: res.timedOut ? null : res.code,
+    error: ok ? '' : String(errLine || tool.lines[tool.lines.length - 1] || at({ tr: 'Geri yükleme noktası oluşturulamadı.', en: 'The restore point could not be created.' })).slice(0, 200),
+  };
+}
+
 /* -------------------------------------------------------------------- public */
 
 const REASONS = () => ({
@@ -831,7 +889,9 @@ function summarise(id, out, started) {
     lines: (out.lines ?? []).slice(0, LINES_MAX),
     counts: out.counts ?? null,
     reason: out.reason ?? null,
+    risk: row?.risk ?? 'medium',
     reboot: Boolean(out.reboot ?? row?.reboot),
+    checkpoint: out.checkpoint ?? null,
   };
 }
 
@@ -846,7 +906,7 @@ function pushLog(entry) {
  * Run one repair. `confirm` is always mandatory, `ack` additionally so for the high-risk rows, and
  * the outcome — refusals included — always lands in the log together with a fresh catalogue.
  */
-async function run({ id, confirm, ack } = {}) {
+async function run({ id, confirm, ack, checkpoint: wantCheckpoint } = {}) {
   const key = String(id ?? '');
   const row = byId.get(key);
   const started = Date.now();
@@ -858,12 +918,25 @@ async function run({ id, confirm, ack } = {}) {
     return { error: reasons[refused], reason: refused, report: entry, catalogue: await list() };
   }
 
+  /* 1.2.0: a high-risk row may ask for a restore point first. Best effort — a refused checkpoint
+     (no rights, System Protection off) is recorded in the report, never a reason to skip the gate. */
+  let point = null;
+  if (row.risk === 'high' && wantCheckpoint === true) {
+    try {
+      const res = await checkpoint({ title: at(row) });
+      point = { ok: Boolean(res.ok), reason: res.reason ?? null, at: res.at ?? Date.now(), description: res.description ?? '', error: res.error ?? '' };
+    } catch (err) {
+      point = { ok: false, reason: 'failed', at: Date.now(), description: checkpointDescription(at(row)), error: String(err?.message ?? err).slice(0, 200) };
+    }
+  }
+
   let out;
   try {
     out = await RUNNERS[key]();
   } catch (err) {
     out = { ok: false, code: null, lines: [String(err?.message ?? err)] };
   }
+  if (point) out.checkpoint = point;
   out.status = out.status ?? statusFor(out);
   const entry = pushLog(summarise(key, out, started));
   return { ok: entry.ok, reason: null, report: entry, catalogue: await list() };
@@ -914,6 +987,9 @@ module.exports = {
   gate,
   statusFor,
   summarise,
+  checkpoint,
+  checkpointDescription,
+  checkpointScript,
   parseHosts,
   parsePaths,
   parseServices,

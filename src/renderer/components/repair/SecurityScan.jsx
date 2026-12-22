@@ -74,6 +74,10 @@ export default function SecurityScan() {
     const rows = report?.findings ?? [];
     return filter === 'all' ? rows : rows.filter((row) => (filter === 'low' ? row.severity === 'low' || row.severity === 'info' : row.severity === filter));
   }, [report, filter]);
+  /* 1.2.0: the diff belongs to the report on screen. A reload leaves `report` null, so a status
+     diff about two other scans can never paint a "new" badge onto the wrong findings. */
+  const diff = report && status?.diff?.comparable && status.diff.latestId === report.id ? status.diff : null;
+  const newKeys = useMemo(() => new Set(diff?.newKeys ?? []), [diff]);
 
   const toggleLayer = (id) => setPicked((prev) => (prev.includes(id) ? prev.filter((row) => row !== id) : [...prev, id]));
 
@@ -263,6 +267,20 @@ export default function SecurityScan() {
             </div>
             {report.partial ? <p className="text-[11px] text-warning/90" data-security-partial>{t('sec.partial')}</p> : null}
             {report.ignored ? <p className="text-[11px] text-muted-foreground/85" data-security-ignored>{t('sec.ignored', { count: report.ignored })}</p> : null}
+            {diff ? (
+              <div
+                className="flex flex-wrap items-center gap-1.5 text-[11px]"
+                data-security-diff
+                data-security-diff-new={diff.added}
+                data-security-diff-resolved={diff.resolved}
+              >
+                <Icon name="history" size={12} className="text-muted-foreground" />
+                {diff.added > 0 ? <Badge variant="warning" data-security-diff-added>{t('sec.diff.new', { count: diff.added })}</Badge> : null}
+                {diff.resolved > 0 ? <Badge variant="success" data-security-diff-resolved-count>{t('sec.diff.resolved', { count: diff.resolved })}</Badge> : null}
+                {!diff.added && !diff.resolved ? <span className="text-muted-foreground" data-security-diff-same>{t('sec.diff.same')}</span> : null}
+                <span className="text-muted-foreground/75">{t('sec.diff.since', { time: fmtClock(diff.since) })}</span>
+              </div>
+            ) : null}
 
             <div className="grid gap-1 border-t border-border/50 pt-2" data-security-layers>
               {(report.layers ?? []).map((row) => (
@@ -298,12 +316,15 @@ export default function SecurityScan() {
                 </button>
               ))}
             </div>
-            {shown.length ? shown.slice(0, 60).map((row, index) => (
+            {shown.length ? shown.slice(0, 60).map((row, index) => {
+              const isNew = newKeys.has(row.key ?? `${row.layer}|${row.sig}|${String(row.path ?? '').toLowerCase().slice(0, 180)}`);
+              return (
               <div
                 key={`${row.layer}-${row.sig}-${index}`}
                 data-security-finding={row.sig}
                 data-security-severity={row.severity}
                 data-security-from={row.layer}
+                data-security-new={isNew ? '1' : '0'}
                 className="flex min-w-0 items-start gap-2.5 rounded-xl bg-muted/25 px-3 py-2.5 ring-1 ring-border/45"
               >
                 <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg bg-muted/50 ring-1 ring-border/60">
@@ -313,6 +334,7 @@ export default function SecurityScan() {
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                     <span className="truncate text-[12.5px]" title={row.title}>{row.title}</span>
                     <Badge variant={SEV_TONE[row.severity] ?? 'muted'}>{t(`sec.sev.${row.severity}`)}</Badge>
+                    {isNew ? <Badge variant="info" data-security-new-badge>{t('sec.diff.badge')}</Badge> : null}
                     <Badge variant="outline">{layers.find((entry) => entry.id === row.layer)?.label ?? row.layer}</Badge>
                   </div>
                   {row.detail ? <div className="mt-0.5 text-[11.5px] leading-4 text-muted-foreground" title={row.detail}>{row.detail}</div> : null}
@@ -343,7 +365,8 @@ export default function SecurityScan() {
                   </Tooltip>
                 </div>
               </div>
-            )) : (
+              );
+            }) : (
               <p className="py-4 text-center text-[12px] text-muted-foreground" data-security-empty>
                 {shown.length ? t('sec.empty.filter') : t('sec.empty.clean')}
               </p>

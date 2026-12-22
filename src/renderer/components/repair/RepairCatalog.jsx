@@ -44,6 +44,8 @@ export default function RepairCatalog() {
   const [group, setGroup] = useState('all');
   const [ask, setAsk] = useState(null);
   const [ack, setAck] = useState(false);
+  /* 1.2.0: high-risk rows offer a System Restore checkpoint first; ticked by default. */
+  const [wantCheckpoint, setWantCheckpoint] = useState(true);
   const [busyId, setBusyId] = useState(null);
   const [report, setReport] = useState(null);
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -78,13 +80,14 @@ export default function RepairCatalog() {
   const openAsk = (row) => {
     setAsk(row);
     setAck(false);
+    setWantCheckpoint(true);
   };
 
   const apply = async (row) => {
     if (busyId) return;
     setBusyId(row.id);
     const res = await api.repair
-      .run(row.id, { confirm: true, ack: true })
+      .run(row.id, { confirm: true, ack: true, checkpoint: row.risk === 'high' && wantCheckpoint })
       .catch((err) => ({ error: String(err?.message ?? err) }));
     if (res?.catalogue) setCatalogue(res.catalogue);
     if (res?.report) {
@@ -281,6 +284,19 @@ export default function RepairCatalog() {
                 <Badge variant={STATUS_TONE[entry.status] ?? 'muted'}>{t(`rp.status.${entry.status}`)}</Badge>
                 <span className="min-w-0 flex-1 truncate">{entry.title || entry.id}</span>
                 {entry.freed ? <span className="shrink-0">{fmtBytes(entry.freed)}</span> : null}
+                {entry.checkpoint ? (
+                  <span
+                    className={entry.checkpoint.ok ? 'shrink-0 text-success' : 'shrink-0 text-warning'}
+                    data-repair-log-checkpoint={entry.checkpoint.ok ? 'ok' : 'failed'}
+                    title={
+                      entry.checkpoint.ok
+                        ? t('rp.report.checkpointOk', { name: entry.checkpoint.description })
+                        : t('rp.report.checkpointFailed', { reason: entry.checkpoint.error || t(`rp.checkpoint.${entry.checkpoint.reason ?? 'failed'}`) })
+                    }
+                  >
+                    <Icon name="history" size={12} />
+                  </span>
+                ) : null}
                 <span className="shrink-0">{fmtClock(entry.at)}</span>
               </div>
             ))
@@ -306,6 +322,15 @@ export default function RepairCatalog() {
               </div>
               {ask.admin ? <p className="text-[11.5px] leading-5 text-warning/90">{t('rp.dialog.adminNote')}</p> : null}
               {ask.reboot ? <p className="text-[11.5px] leading-5 text-muted-foreground">{t('rp.dialog.rebootNote')}</p> : null}
+              {ask.risk === 'high' ? (
+                <label className="flex items-start gap-2.5 rounded-xl bg-muted/30 px-3 py-2.5 text-[12px] ring-1 ring-border/50">
+                  <Checkbox data-repair-dialog-checkpoint checked={wantCheckpoint} onCheckedChange={(value) => setWantCheckpoint(value === true)} />
+                  <span className="grid gap-0.5">
+                    <span>{t('rp.dialog.checkpoint')}</span>
+                    <span className="text-[11px] leading-4 text-muted-foreground">{t('rp.dialog.checkpointNote')}</span>
+                  </span>
+                </label>
+              ) : null}
               {ask.risk === 'high' ? (
                 <label className="flex items-start gap-2.5 rounded-xl bg-destructive/10 px-3 py-2.5 text-[12px] ring-1 ring-destructive/30">
                   <Checkbox data-repair-dialog-ack checked={ack} onCheckedChange={(value) => setAck(value === true)} />
@@ -356,6 +381,17 @@ function ReportPanel({ report }) {
         </span>
       </div>
       {report.reboot ? <p className="text-[11.5px] text-warning/90" data-repair-report-reboot>{t('rp.report.reboot')}</p> : null}
+      {report.checkpoint ? (
+        <p
+          className={report.checkpoint.ok ? 'text-[11.5px] text-success' : 'text-[11.5px] text-warning/90'}
+          data-repair-report-checkpoint={report.checkpoint.ok ? 'ok' : 'failed'}
+          data-repair-report-checkpoint-reason={report.checkpoint.reason ?? ''}
+        >
+          {report.checkpoint.ok
+            ? t('rp.report.checkpointOk', { name: report.checkpoint.description })
+            : t('rp.report.checkpointFailed', { reason: report.checkpoint.error || t(`rp.checkpoint.${report.checkpoint.reason ?? 'failed'}`) })}
+        </p>
+      ) : null}
       {report.findings?.length ? (
         <div className="grid gap-0.5">
           {report.findings.slice(0, 12).map((row, index) => (

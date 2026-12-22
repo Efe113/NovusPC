@@ -67,6 +67,8 @@ function defaults() {
       launchInTray: false,
       // The scheduled weekly run also exports a Markdown system report (src/main/schedule.js).
       weeklyReport: true,
+      // 1.2.0: the same weekly run records how full the fixed drives are (src/main/schedule.js).
+      diskSnapshot: true,
       // Interface language (src/shared/locales, 0.9.0). `langAsked` gates the first-run question.
       lang: 'tr',
       langAsked: false,
@@ -99,8 +101,9 @@ function defaults() {
     links: starterLinks(),
     /* Yerleşik reklam engelleyici (src/main/adblock.js, 1.1.0). `enabled` is the master switch and
        `total` the lifetime counter; the per-session tally stays in memory so a blocked pixel never
-       costs a disk write. `custom` holds single rules the user typed, `lists` imported files. */
-    adBlock: { enabled: true, total: 0, since: 0, custom: [], lists: [] },
+       costs a disk write. `custom` holds single rules the user typed, `lists` imported files and
+       `allowlist` the sites exempted one by one from the strip (1.2.0). */
+    adBlock: { enabled: true, total: 0, since: 0, custom: [], lists: [], allowlist: [] },
     /* Yerleşik ses yükseltici (src/main/audio.js, 1.1.0). The switch and the general level are the whole
        preference; `remember` is the per-host level, which is the part that still means something after a
        restart — a tab id does not. The live level of an open tab is never written here. */
@@ -131,6 +134,9 @@ function defaults() {
     /* Installer the user asked Novus to run *after* it closes (src/main/update.js, 1.0.0).
        Empty `file` means nothing is queued. */
     pendingInstall: { file: '', version: '', at: 0 },
+    /* İndirme geçmişi (src/main/downloads.js, 1.2.0): biten indirmeler, en yeni üstte, en fazla 40.
+       Süren bir indirme buraya yazılmaz; yalnızca kapanmış satırlar kalıcıdır. */
+    downloads: [],
   };
 }
 
@@ -192,7 +198,12 @@ class Store {
         /* Both are read field by field after a restore, so a half-written object from an older
            build must not arrive with missing keys. */
         session: { ...base.session, ...(parsed.session ?? {}) },
-        adBlock: { ...base.adBlock, ...(parsed.adBlock ?? {}), custom: (parsed.adBlock?.custom ?? []).filter((r) => typeof r === 'string') },
+        adBlock: {
+          ...base.adBlock,
+          ...(parsed.adBlock ?? {}),
+          custom: (parsed.adBlock?.custom ?? []).filter((r) => typeof r === 'string'),
+          allowlist: (parsed.adBlock?.allowlist ?? []).filter((r) => typeof r === 'string'),
+        },
         /* `audio` is read back through src/main/audio.js, which clamps the percentages and drops any
            remembered host that is not a plain number — so only the shape is guaranteed here. */
         audio: {
@@ -209,6 +220,11 @@ class Store {
           ignored: (parsed.securityRules?.ignored ?? []).filter((r) => typeof r === 'string'),
         },
         pendingInstall: { ...base.pendingInstall, ...(parsed.pendingInstall ?? {}) },
+        /* Download rows are read back by id and path only; a hand-edited file must not be able to
+           feed the panel a row without either. */
+        downloads: (Array.isArray(parsed.downloads) ? parsed.downloads : [])
+          .filter((row) => row && typeof row.id === 'string' && typeof row.savePath === 'string')
+          .slice(0, 40),
         /* Snapshot rows are written by src/main/disk.js and read back name by name; keep only what
            has the shape a diff needs so an edited file cannot feed the page garbage. */
         diskSnapshots: (Array.isArray(parsed.diskSnapshots) ? parsed.diskSnapshots : [])

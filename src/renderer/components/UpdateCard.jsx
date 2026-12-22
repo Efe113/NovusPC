@@ -4,6 +4,7 @@ import { api } from '../lib/api';
 import { useT } from '../lib/i18n';
 import { useNovus } from '../lib/store';
 import { fmtAgo, fmtBytes } from '../lib/format';
+import { Markdown } from '../lib/markdown';
 import { cn } from '../lib/cn';
 import { Button } from './ui/button';
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
@@ -236,9 +237,11 @@ export default function UpdateCard() {
         {state?.notes && available ? (
           <div className="rounded-lg bg-muted/25 px-3 py-2 ring-1 ring-border/45">
             <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-muted-foreground/80">{t('update.notes')}</div>
-            <p className="scrollbar-thin mt-1 max-h-28 overflow-y-auto whitespace-pre-wrap text-[12px] leading-relaxed text-muted-foreground">
-              {state.notes}
-            </p>
+            <Markdown
+              text={state.notes}
+              data-update-notes
+              className="scrollbar-thin mt-1 grid max-h-28 gap-1 overflow-y-auto text-[12px] leading-relaxed text-muted-foreground"
+            />
           </div>
         ) : null}
 

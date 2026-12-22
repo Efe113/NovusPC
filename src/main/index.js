@@ -24,6 +24,7 @@ const tray = require('./tray');
 const lang = require('./lang');
 const adblock = require('./adblock');
 const audio = require('./audio');
+const downloads = require('./downloads');
 const update = require('./update');
 
 const SELFTEST = process.argv.includes('--selftest');
@@ -273,7 +274,7 @@ async function waitForSettle(timeout = 14000) {
  * window paint anymore and the reliable `capturePage()` path is the better one.
  */
 async function grabFrame() {
-  if (SHOT_PAGE !== 'browser' || SHOT_UI === 'layoutmenu' || SHOT_UI === 'tabmenu') {
+  if (SHOT_PAGE !== 'browser' || SHOT_UI === 'layoutmenu' || SHOT_UI === 'tabmenu' || SHOT_UI === 'downloads') {
     win.setAlwaysOnTop(true, 'screen-saver');
     win.moveTop();
     win.focus();
@@ -504,6 +505,21 @@ async function captureShot() {
       })()`);
       await new Promise((resolve) => setTimeout(resolve, 700));
     }
+    if (SHOT_UI === 'downloads') {
+      // Open the downloads panel the way a click does; it registers with the overlay counter,
+      // so the native page steps aside and the capturePage() path sees the whole frame.
+      await win.webContents.executeJavaScript(`(() => {
+        const btn = document.querySelector('[data-downloads-toggle]');
+        if (!btn) return false;
+        btn.click();
+        return true;
+      })()`);
+      for (let i = 0; i < 16; i += 1) {
+        const open = await win.webContents.executeJavaScript('Boolean(document.querySelector("[data-downloads-panel] [data-download-row]"))', true).catch(() => false);
+        if (open) break;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
     if (SHOT_UI === 'junkdialog' || SHOT_UI === 'uacdialog') {
       // Open the cleaner's confirmation dialog with the real click path, then tick the
       // "anladım" box so the shot shows the armed state. Nothing is deleted: the run
@@ -731,7 +747,12 @@ app.whenReady().then(async () => {
     // Headless weekly job: no window, no protocol handler — run and leave.
     const schedule = require('./schedule');
     schedule.runScheduled({ source: 'scheduled' })
-      .then((result) => app.exit(result?.ok ? 0 : 1))
+      .then((result) => {
+        /* 1.2.0: a security-finding notification needs a beat to reach the shell before exit. */
+        const hold = result?.scan?.alerted ? 2000 : 0;
+        if (hold) setTimeout(() => app.exit(result?.ok ? 0 : 1), hold);
+        else app.exit(result?.ok ? 0 : 1);
+      })
       .catch(() => app.exit(1));
     return;
   }
@@ -774,6 +795,32 @@ app.whenReady().then(async () => {
     fs.writeFileSync(shotPendingFile, Buffer.from('MZ screenshot placeholder'));
     store.data.pendingInstall = { file: shotPendingFile, version: `${maj}.${min}.${pat + 1}`, at: Date.now() };
   }
+  if (SHOT_UI === 'downloads') {
+    /* 1.2.0: the panel reads the same history rows a real completion writes, seeded here in memory
+       only — a shot never touches the operator's downloads folder or data file. */
+    const now = Date.now();
+    const shotRow = (id, filename, totalBytes, receivedBytes, state, extra = {}) => ({
+      id,
+      filename,
+      url: `https://example.com/${filename}`,
+      savePath: path.join(os.homedir(), 'Downloads', filename),
+      mime: 'application/octet-stream',
+      totalBytes,
+      receivedBytes,
+      state,
+      paused: state === 'paused',
+      canResume: state === 'paused',
+      startedAt: now - 60000,
+      endedAt: 0,
+      speed: 0,
+      ...extra,
+    });
+    store.data.downloads = [
+      shotRow('dl-shot-progress', 'RTX-4070-surucu.exe', 713031680, 498073600, 'progressing', { startedAt: now - 30000, speed: 12582912 }),
+      shotRow('dl-shot-paused', 'sistem-raporu.zip', 92274688, 35651584, 'paused', { startedAt: now - 45000 }),
+      shotRow('dl-shot-done', 'novus-notes.pdf', 2411724, 2411724, 'completed', { startedAt: now - 120000, endedAt: now - 20000 }),
+    ];
+  }
   registerIpc({ getTabs: () => tabs, getWindow: () => win, refreshAppMenu: () => buildMenu(), setWindowFullScreen, harness: SELFTEST || Boolean(SHOT_FILE) || SCHEDULED_CLEAN, langGate: SHOT_UI === 'langgate' });
   // Game-profile watcher: idle unless an enabled profile exists (src/main/profiles.js).
   if (!SELFTEST) profiles.startWatcher();
@@ -781,6 +828,12 @@ app.whenReady().then(async () => {
      without its own partition — one listener covers the strip, the tear-off window and future tabs.
      The listener only reads compiled tables, so toggling the switch needs no re-registration. */
   adblock.attach();
+  /* İndirme yöneticisi (1.2.0): tek will-download kancası bütün gömülü sekmeleri ve koparılan
+     pencereleri kapsar; ilerleme aynı emit yolundan arayüze akar. */
+  downloads.attach((channel, payload) => {
+    if (!win || win.isDestroyed()) return;
+    win.webContents.send(channel, payload);
+  });
   createWindow();
   // Warm the browser cache so the first click does not wait on the registry.
   detectBrowsers().catch(() => {});
