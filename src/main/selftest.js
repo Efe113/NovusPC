@@ -171,7 +171,11 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
      owns a tile under assets/engines/, the renderer imports those files and nothing else. */
   await check('engine logos: one brand file per built-in engine, wired through the bundle', () => {
     const root = path.join(__dirname, '..', '..');
-    const dir = path.join(root, 'assets', 'engines');
+    /* Inside a packaged build there is no repository: the generator, the Vite config and the source
+       tiles stay outside the archive, but the renderer bundle carries the emitted copy of every one
+       of those tiles under the same name. The imports and the table live in src/, which is archived. */
+    const packaged = app.isPackaged;
+    const dir = packaged ? path.join(root, 'dist', 'renderer', 'assets') : path.join(root, 'assets', 'engines');
     const logoFile = path.join(root, 'src', 'renderer', 'components', 'icons', 'engine-logos.js');
     const module = fs.readFileSync(logoFile, 'utf8');
     const imports = [...module.matchAll(/from\s+'@assets\/engines\/([^']+)'/g)].map((match) => match[1]);
@@ -192,7 +196,9 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
     const tiles = new Map();
     for (const engine of DEFAULT_ENGINES) {
       const file = path.join(dir, `${engine.id}.svg`);
-      assert.ok(fs.existsSync(file), `assets/engines/${engine.id}.svg yok (npm run logos:engines)`);
+      assert.ok(fs.existsSync(file), packaged
+        ? `paketlenmiş arayüzde assets/${engine.id}.svg yok`
+        : `assets/engines/${engine.id}.svg yok (npm run logos:engines)`);
       const svg = fs.readFileSync(file, 'utf8');
       tiles.set(engine.id, svg);
       assert.ok(svg.startsWith('<svg') && svg.includes('viewBox="0 0 24 24"'), `${engine.id}: karo 24x24 svg değil`);
@@ -209,16 +215,19 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
     assert.ok(vectors >= 24, `resmî vektör sayısı 24'ün altında: ${vectors}`);
     assert.equal(new Set([...tiles.values()]).size, tiles.size, 'iki motor aynı logoyu paylaşıyor');
 
-    /* The generator has to stay reproducible offline: it reads the installed icon pack and never the net. */
-    const script = fs.readFileSync(path.join(root, 'scripts', 'engine-logos.cjs'), 'utf8');
-    assert.match(script, /simple-icons/, 'üretici kurulu marka paketini okumuyor');
-    assert.ok(!/\bfetch\(|https?\.get\(|require\(['"]node:https?['"]\)|child_process/.test(script), 'üretici ağa çıkıyor');
-    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-    assert.equal(pkg.scripts?.['logos:engines'], 'node scripts/engine-logos.cjs', 'npm run logos:engines bağlı değil');
-    const viteConfig = fs.readFileSync(path.join(root, 'vite.config.mjs'), 'utf8');
-    assert.ok(viteConfig.includes('@assets'), 'vite @assets aliası yok');
-    /* The tiles have to stay separate files, otherwise swapping one for a real favicon needs a rebuild. */
-    assert.ok(viteConfig.includes('assetsInlineLimit'), 'marka dosyaları pakete gömülüyor');
+    /* The generator has to stay reproducible offline: it reads the installed icon pack and never the net.
+       Source-tree contract only — a packaged build does not ship the generator or the build config. */
+    if (!packaged) {
+      const script = fs.readFileSync(path.join(root, 'scripts', 'engine-logos.cjs'), 'utf8');
+      assert.match(script, /simple-icons/, 'üretici kurulu marka paketini okumuyor');
+      assert.ok(!/\bfetch\(|https?\.get\(|require\(['"]node:https?['"]\)|child_process/.test(script), 'üretici ağa çıkıyor');
+      const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+      assert.equal(pkg.scripts?.['logos:engines'], 'node scripts/engine-logos.cjs', 'npm run logos:engines bağlı değil');
+      const viteConfig = fs.readFileSync(path.join(root, 'vite.config.mjs'), 'utf8');
+      assert.ok(viteConfig.includes('@assets'), 'vite @assets aliası yok');
+      /* The tiles have to stay separate files, otherwise swapping one for a real favicon needs a rebuild. */
+      assert.ok(viteConfig.includes('assetsInlineLimit'), 'marka dosyaları pakete gömülüyor');
+    }
   });
 
   await check('deep-search parser, freshness urls and step plan', () => {
