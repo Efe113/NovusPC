@@ -28,6 +28,9 @@ const FILTERS = ['all', 'high', 'medium', 'low'];
  * and the answers come back as display text: this component can show a finding and can ask Explorer
  * to reveal it, but it cannot name a file to the scanner. Six layers run in order, each one streaming
  * its own progress event, and the whole pass is read-only — a scan never removes, kills or edits.
+ *
+ * 1.3.0: the Defender quick-scan block under the layer controls calls `defender.quickScan`. That
+ * scan belongs to Windows Defender's own engine; its row shares the history list as `kind: 'defender'`.
  */
 export default function SecurityScan() {
   const t = useT();
@@ -43,6 +46,7 @@ export default function SecurityScan() {
   const [filter, setFilter] = useState('all');
   const [hashText, setHashText] = useState('');
   const [hashBusy, setHashBusy] = useState(false);
+  const [defBusy, setDefBusy] = useState(false);
   const alive = useRef(true);
 
   useEffect(() => () => { alive.current = false; }, []);
@@ -104,6 +108,30 @@ export default function SecurityScan() {
     }
     setStep(null);
     setBusy(false);
+  };
+
+  /* Defender'ın kendi hızlı taraması (1.3.0): katmanlı tarama sürerken başlatılmaz, sonuç aynı
+     geçmiş kuyruğuna `kind: 'defender'` satırı olarak düşer ve tostta süre/bulgu sayısı verilir. */
+  const runDefender = async () => {
+    if (defBusy || busy) return;
+    setDefBusy(true);
+    const res = await api.defender.quickScan(true).catch((err) => ({ error: String(err?.message ?? err) }));
+    if (!alive.current) return;
+    setDefBusy(false);
+    if (res?.error) {
+      toast.error(res.error);
+      return;
+    }
+    if (res.entry) setLog((prev) => [res.entry, ...prev].slice(0, 10));
+    const time = fmtDuration(Math.round((res.durationMs ?? 0) / 1000));
+    if (res.verdict === 'risk') {
+      const count = typeof res.threats === 'number' && res.threats > 0 ? res.threats : 0;
+      toast.error(count > 1 ? t('def.threatMany', { count }) : t('def.threatOne'), { description: t('def.threatHint', { time }) });
+    } else if (res.verdict === 'caution') {
+      toast.warning(t('def.cautionToast'), { description: t('def.cautionHint', { time }) });
+    } else {
+      toast.success(t('def.cleanToast'), { description: t('def.cleanHint', { time }) });
+    }
   };
 
   const hideFinding = async (row) => {
@@ -220,6 +248,26 @@ export default function SecurityScan() {
           <Icon name="lock" size={12} className="mt-0.5 shrink-0" />
           {t('sec.readonly')}
         </p>
+
+        <div
+          className="flex flex-wrap items-center gap-2.5 rounded-xl bg-muted/20 px-3 py-2.5 ring-1 ring-border/50"
+          data-security-defender
+          data-security-defender-state={defBusy ? 'running' : 'idle'}
+        >
+          <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-card ring-1 ring-border/60">
+            <Icon name="shield" size={15} />
+          </span>
+          <div className="min-w-0 flex-1 leading-tight">
+            <div className="text-[12.5px] font-medium">{t('def.title')}</div>
+            <div className="text-[11px] leading-4 text-muted-foreground">{defBusy ? t('def.runningHint') : t('def.desc')}</div>
+          </div>
+          <Tooltip content={t('def.note')}>
+            <Button size="sm" variant="surface" data-security-defender-scan disabled={defBusy || busy} onClick={runDefender}>
+              <Icon name={defBusy ? 'loader' : 'shield'} size={13} className={defBusy ? 'animate-spin' : undefined} />
+              {defBusy ? t('def.scanning') : t('def.scan')}
+            </Button>
+          </Tooltip>
+        </div>
 
         {busy && step ? (
           <div className="grid gap-1.5 rounded-xl bg-muted/25 px-3 py-2.5 ring-1 ring-border/50" data-security-progress data-security-percent={percent}>
@@ -417,23 +465,46 @@ export default function SecurityScan() {
               </Button>
             ) : null}
           </div>
-          {log.length ? log.slice(0, 6).map((entry) => (
-            <div
-              key={`${entry.id}-${entry.at}`}
-              data-security-log-row={entry.id}
-              data-security-log-verdict={entry.verdict}
-              className="flex min-w-0 items-center gap-2 text-[11.5px] text-muted-foreground"
-            >
-              <Badge variant={SEV_TONE[entry.verdict === 'severe' ? 'high' : entry.verdict === 'risk' ? 'medium' : entry.verdict === 'caution' ? 'low' : 'info']}>
-                {t(`sec.verdict.${entry.verdict}`)}
-              </Badge>
-              <span className="shrink-0">{entry.counts?.total ?? 0}</span>
-              {entry.deep ? <Badge variant="outline">{t('sec.deep')}</Badge> : null}
-              {entry.partial ? <Badge variant="warning">{t('sec.partial')}</Badge> : null}
-              <span className="min-w-0 flex-1 truncate">{(entry.layers ?? []).filter((row) => row.count).map((row) => row.id).join(', ') || t('sec.log.nothing')}</span>
-              <span className="shrink-0">{fmtClock(entry.at)}</span>
-            </div>
-          )) : <p className="text-[11.5px] text-muted-foreground/80" data-security-log-empty>{t('sec.log.empty')}</p>}
+          {log.length ? log.slice(0, 6).map((entry) => {
+            if (entry.kind === 'defender') {
+              const tone = entry.verdict === 'risk' ? 'destructive' : entry.verdict === 'caution' ? 'warning' : 'success';
+              const label = entry.verdict === 'risk' ? t('def.logRisk') : entry.verdict === 'caution' ? t('def.logCaution') : t('def.logClean');
+              return (
+                <div
+                  key={`${entry.id}-${entry.at}`}
+                  data-security-log-row={entry.id}
+                  data-security-log-verdict={entry.verdict}
+                  data-security-log-defender
+                  className="flex min-w-0 items-center gap-2 text-[11.5px] text-muted-foreground"
+                >
+                  <Badge variant="outline">{t('def.badge')}</Badge>
+                  <Badge variant={tone}>{label}</Badge>
+                  {typeof entry.threats === 'number' && entry.threats > 0 ? <span className="shrink-0">{entry.threats}</span> : null}
+                  <span className="min-w-0 flex-1 truncate">
+                    {t('def.logDetail', { via: entry.via === 'mpcmdrun' ? 'MpCmdRun' : 'Start-MpScan', time: fmtDuration(Math.round((entry.durationMs ?? 0) / 1000)) })}
+                  </span>
+                  <span className="shrink-0">{fmtClock(entry.at)}</span>
+                </div>
+              );
+            }
+            return (
+              <div
+                key={`${entry.id}-${entry.at}`}
+                data-security-log-row={entry.id}
+                data-security-log-verdict={entry.verdict}
+                className="flex min-w-0 items-center gap-2 text-[11.5px] text-muted-foreground"
+              >
+                <Badge variant={SEV_TONE[entry.verdict === 'severe' ? 'high' : entry.verdict === 'risk' ? 'medium' : entry.verdict === 'caution' ? 'low' : 'info']}>
+                  {t(`sec.verdict.${entry.verdict}`)}
+                </Badge>
+                <span className="shrink-0">{entry.counts?.total ?? 0}</span>
+                {entry.deep ? <Badge variant="outline">{t('sec.deep')}</Badge> : null}
+                {entry.partial ? <Badge variant="warning">{t('sec.partial')}</Badge> : null}
+                <span className="min-w-0 flex-1 truncate">{(entry.layers ?? []).filter((row) => row.count).map((row) => row.id).join(', ') || t('sec.log.nothing')}</span>
+                <span className="shrink-0">{fmtClock(entry.at)}</span>
+              </div>
+            );
+          }) : <p className="text-[11.5px] text-muted-foreground/80" data-security-log-empty>{t('sec.log.empty')}</p>}
         </div>
       </CardContent>
     </Card>

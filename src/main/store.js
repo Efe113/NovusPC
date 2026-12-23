@@ -85,6 +85,9 @@ function defaults() {
       updateArmed: false,
       // 1.0.0: open tabs + window geometry survive a restart (src/main/tabs.js).
       restoreSession: true,
+      /* 1.3.0: boşta kalan arka plan sekmeleri bu kadar dakika sonra uyutulur (src/main/tabs.js).
+         0 kapalı; seçilebilir değerler 0 / 15 / 30 / 60. */
+      sleepAfter: 30,
       /* 1.1.0: Design Studio overrides (src/main/design.js). Empty means "every token at its
          shipped default" — the token table is the single source of truth for what a default is. */
       design: {},
@@ -137,6 +140,11 @@ function defaults() {
     /* İndirme geçmişi (src/main/downloads.js, 1.2.0): biten indirmeler, en yeni üstte, en fazla 40.
        Süren bir indirme buraya yazılmaz; yalnızca kapanmış satırlar kalıcıdır. */
     downloads: [],
+    /* Göz atma geçmişi (src/main/history.js, 1.3.0): gömülü sekmelerde gezilen sayfalar, en yeni
+       üstte, en fazla 500. */
+    history: [],
+    /* Çalışma alanları (src/main/workspaces.js, 1.3.0): adlandırılmış sekme kümeleri. */
+    workspaces: [],
   };
 }
 
@@ -230,6 +238,31 @@ class Store {
         diskSnapshots: (Array.isArray(parsed.diskSnapshots) ? parsed.diskSnapshots : [])
           .filter((row) => row && typeof row.root === 'string')
           .slice(0, 8),
+        /* Göz atma geçmişi (src/main/history.js, 1.3.0): url ve zaman olmadan satır işe yaramaz,
+           bu yüzden ikisi de aranır. */
+        history: (Array.isArray(parsed.history) ? parsed.history : [])
+          .filter((row) => row && typeof row.url === 'string' && Number.isFinite(row.at))
+          .map((row) => ({
+            id: typeof row.id === 'string' && row.id ? row.id : `h-${row.at}`,
+            url: row.url,
+            title: typeof row.title === 'string' ? row.title : '',
+            at: row.at,
+          }))
+          .slice(0, 500),
+        /* Çalışma alanları (src/main/workspaces.js, 1.3.0): yalnızca açılabilir adresler ve
+           adı olan kümeler kalır. */
+        workspaces: (Array.isArray(parsed.workspaces) ? parsed.workspaces : [])
+          .filter((row) => row && typeof row.id === 'string' && typeof row.name === 'string' && Array.isArray(row.tabs))
+          .map((row) => ({
+            id: row.id,
+            name: row.name.slice(0, 80),
+            tabs: row.tabs
+              .map((tab) => ({ url: String(tab?.url ?? ''), title: String(tab?.title ?? ''), pinned: Boolean(tab?.pinned) }))
+              .filter((tab) => /^https?:\/\//i.test(tab.url) || tab.url === 'about:blank')
+              .slice(0, 12),
+            at: Number(row.at) || 0,
+          }))
+          .slice(0, 20),
       };
     } catch (err) {
       if (err.code !== 'ENOENT') {

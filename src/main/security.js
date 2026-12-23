@@ -1551,7 +1551,9 @@ function diffReports(previous, current) {
 }
 
 function diffOf(log) {
-  const list = Array.isArray(log) ? log : [];
+  /* Defender hızlı tarama satırları aynı geçmiş kuyruğunu paylaşır (src/main/defender.js);
+     "son taramadan beri" farkı yalnızca katmanlı taramalar arasında hesaplanır. */
+  const list = (Array.isArray(log) ? log : []).filter((row) => row && row.kind !== 'defender');
   return diffReports(list[1] ?? null, list[0] ?? null);
 }
 

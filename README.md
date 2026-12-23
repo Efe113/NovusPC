@@ -9,6 +9,9 @@ seçimi, 30 motorlu **derin arama**, **motor ekle / düzenle / kaldır**, gömü
 **zamanlanmış temizlik + otomatik haftalık rapor**, **yedek içe/dışa aktarma**,
 **sistem raporu**, **sistem tepsisi**, **sekme ayırma** (sürükleme veya `Ctrl Shift D`),
 **indirme yöneticisi**, **sayfada bul** (`Ctrl F`), **sabitlenen ve sessize alınan sekmeler**,
+**göz atma geçmişi** (`Ctrl H`), **çalışma alanları**, **uyuyan sekmeler**, **son kapanan sekmeyi
+geri açma** (`Ctrl Shift T`), **ayar araması** + **F1 kısayol penceresi**, **kurulu uygulamalar**,
+**bağlantı noktaları**, **Defender hızlı tarama**,
 **onarım öncesi geri yükleme noktası**, **zamanlanmış güvenlik taraması + haftalık disk anlık
 görüntüsü**, **hazır tasarım profilleri**, **Türkçe/İngilizce arayüz**, **Novus içinden
 güncelleme + kapanışta kurulum**, **açık sekmeleri bir sonraki açılışa taşıma**,
@@ -33,7 +36,7 @@ Geliştirme döngüsü:
 ```powershell
 npm run watch:renderer   # vite build --watch             → npm start ayrı pencerede
 npm run dev:live         # vite dev server + electron (--server=http://localhost:5199)
-npm run selftest         # başsız doğrulama (109 kontrol)
+npm run selftest         # başsız doğrulama (126 kontrol)
 npm run shot             # sayfaların + 5 sekme yapısının ekran görüntüsünü shots/'e yaz
 npm run shot tabs        # yalnızca browser-pills/chrome/compact/vertical/switcher.png
 npm run shot omni list   # öneri paneli ve liste görünümü varyantları
@@ -79,7 +82,10 @@ pencereye** alınır (sayfa yeniden yüklenmez, odaklanınca Novus geri çağır
 **indirme yöneticisi** (canlı ilerleme, duraklat/sürdür/iptal, aç / klasörde göster, geçmiş),
 **sayfada bul** (`Ctrl F`) şeridi, **sekme sabitleme ve sekme başına sessize alma** ile
 **site başına reklam engeli** anahtarı eklendi — ayrıntısı `## 1.2.0: indirmeler, sayfada bul,
-sabit sekmeler, güvenlik ve tasarım profilleri` altında.
+sabit sekmeler, güvenlik ve tasarım profilleri` altında. 1.3.0'da tarayıcıya **göz atma geçmişi**
+paneli (`Ctrl H`), **çalışma alanları** paneli, **uyuyan sekmeler** ve `Ctrl Shift T` ile **son
+kapanan sekmeyi geri açma** eklendi — ayrıntısı `## 1.3.0: geçmiş, çalışma alanları, uyuyan
+sekmeler ve yeni araçlar` altında.
 
 > **Girişler kalıcı mı?** Evet. Gömülü sayfalar `partition` olmadan yaratıldığı için
 > Electron'un **varsayılan kalıcı oturumunu** kullanır: çerezler, yerel depolama ve giriş
@@ -1028,6 +1034,62 @@ kalan dilim çizilmez, "Diğer" kutusuna katılır.
   başlıklarını (`##`) ve paragraf aralarını korur — bu satırlar önce YAML yorumu sayılıp
   düşürülüyordu.
 
+## 1.3.0: geçmiş, çalışma alanları, uyuyan sekmeler ve yeni araçlar
+
+- **Göz atma geçmişi** (`src/main/history.js`): Gömülü sekmelerde yapılan her ana çerçeve gezintisi
+  `novus-data.json` içindeki `history` dizisine düşer — en yeni üstte, en fazla 500 satır; aynı
+  adres arka arkaya gelince yeni satır açılmaz, zamanı tazelenir. Başlık `did-navigate` anında
+  gelmediği için `page-title-updated` olayıyla `retitle` tamamlar. Araç çubuğundaki saat düğmesi
+  ya da `Ctrl H` **Geçmiş** panelini açar: satırlar güne göre gruplanır (bugün, dün, tarih),
+  adres/başlıkla aranır (`history:list` süzgeci main'de çalışır), tek satır ya da tümü silinir,
+  satıra tıklamak onu sekmeye açar. Panel overlay sayacına kaydolur, gömülü sayfa kenara çekilir.
+  `--shot` koşusu gerçek profile hiç satır yazmaz.
+- **Çalışma alanları** (`src/main/workspaces.js`): Açık şerit bir adla kümelenir (en fazla 20 küme
+  × 12 sekme, ad 80 karakter); aynı ad (harf duyarsız) yeni satır açmaz, kümeyi günceller.
+  Tarayıcıdaki panelden **Kaydet** açık şeridi saklar; **Aç** kümeyle değiştirir (`replace`;
+  sabitler solda, ilk normal sekme etkin), **Ekle** var olanın sonuna katar. Açılamayan satır
+  atlanır ve sayısı toast'ta söylenir. Kayıtlı kümeler komut paletinde `Çalışma alanları`
+  grubunda da listelenir.
+- **Uyuyan sekmeler** (`src/main/tabs.js`): Boşta kalan arka plan sekmesi `settings.sleepAfter`
+  dakika sonra (seçenekler 0 / 15 / 30 / 60; varsayılan 30, 0 kapalı) uyutulur — `WebContentsView`
+  kapanır, adres/başlık şeritte kalır ve bir **uyku çipi** belirir; sekme yeniden seçilince yeni
+  görünüm adresi yeniden yükler. Süpürme dakikada bir çalışır ve etkin sekmeyi, sabitlenenleri,
+  ses çalanları, bul çubuğu açık olanları, indirmesi sürenleri (`downloads.isTabBusy`) ve ayrı
+  penceredekileri muaf tutar. Sekme menüsündeki **Bu sekmeyi uyut** elle uyutur (etkin ve ayrı
+  penceredeki sekme reddedilir). Ses yükseltici kaydı uyurken bırakılır.
+- **`Ctrl Shift T` — son kapanan sekmeyi geri aç**: Kapanan her gezilebilir adres 25'lik bir
+  yığına düşer (`closedStack`); menü hızlandırıcısı (`menu:reopenTab`) ve tarayıcı sayfası aynı
+  yığını kullanır; boş yığın bilgi, sınır hatası uyarı toast'ı verir.
+- **Ayarlar araması**: Ayarlar sayfasının üstündeki kutu 14 kartı sözlük anahtarları + iki dilli
+  eş anlamlılarla süzer (`src/renderer/lib/settings-search.js`); sayaç `1/14` gibi güncellenir,
+  `Esc` temizler, eşleşme yoksa boş durum çıkar. Elenen kart DOM'dan kalkmaz, yalnızca satır içi
+  `display:none` alır — kartların durumu korunur.
+- **F1 kısayol penceresi** (`ShortcutsDialog`): Üç grupta (genel, tarayıcı, hub) on dokuz satır;
+  `F1`, komut paletindeki **Klavye kısayolları** satırı ve menü hızlandırıcısı aynı pencereyi açar;
+  `Esc` ile kapanır, overlay sayacına kaydolur.
+- **Reklam listelerini yenile** (`adblock.refreshLists`): Ayarlar → reklam engelleyici kartındaki
+  **Yenile** düğmesi içe aktarılan liste dosyalarını diskten yeniden okur; hiçbir şey indirilmez.
+  Dosya değiştiyse kural anında yürürlüğe girer; diskten silinen dosya satırıyla **kayıp**
+  işaretlenir ama ayarlardan düşmez ve kuralı yürürlükten kalkar. Yanıt bütün `status()` alanlarını
+  taşır; liste sayısı `listTotal` alanındadır, kartın toplam engelleme sayacı (`total`) bozulmaz.
+- **Kurulu uygulamalar** (`src/main/installed.js`): Onar sayfasındaki kart üç Uninstall kayıt
+  kökünü (makine 64/32 bit, kullanıcı) okur, güncelleme (`ParentKeyName`, `ReleaseType`) ve
+  `SystemComponent=1` bileşen satırlarını eler; ad, sürüm, yayıncı, kurulum tarihi, boyut ve
+  kaldırılabilirlik gösterir. Arama ve **Yenile** vardır (60 saniyelik önbellek). **Kaldır**,
+  kayıttaki `UninstallString` / `QuietUninstallString` komutunu (MSI `/I` → `/X`) onay
+  diyaloğundan sonra ayrı süreç olarak başlatır; id yalnızca taramada bellekte tutulan tablodan
+  gelir, renderer komut gönderemez, penceresi kendi onayını da sorar.
+- **Bağlantı noktaları** (`src/main/ports.js`): Performans sayfasındaki kart TCP `Listen` /
+  `Established` uçlarını ve UDP dinleyicilerini PowerShell enum adlarıyla (sistem dilinden
+  bağımsız) listeler; süreç adı PID'den `Get-Process` ile eşlenir. **Sonlandır** düğmesi onay
+  diyaloğundan sonra mevcut `procs.kill` kapısına gider — kritik süreç, sistem PID'i ve Novus'un
+  kendisi tek yerde korunur.
+- **Defender hızlı tarama** (`src/main/defender.js`): Güvenlik kartındaki düğme onaydan (`confirm`)
+  sonra `Start-MpScan -ScanType QuickScan` dener, cmdlet yoksa
+  `MpCmdRun.exe -Scan -ScanType 2` çalıştırır (üst sınır 20 dakika) ve süreyi ölçer. Sonuç güvenlik
+  geçmişine `kind: 'defender'` satırı olarak yazılır; "geçmişi sil" onu da temizler. Kart boşta
+  `idle` kalır; hiçbir tarama kendiliğinden başlamaz.
+
 ## Komut paleti (Ctrl K)
 
 Tek kutudan dört iş yapılır; palet ekranın ortasında, arka plan karartmalı ve
@@ -1061,9 +1123,9 @@ ayrılmış sekme rozetle işaretlenir; sürükleyemeyen için aynı iş `Ctrl S
 
 ## Kısayollar
 
-- `Ctrl K` komut paleti · `Alt 1…9` sayfalar · `Alt B` kenar çubuğunu daralt/genişlet
-- `Alt Shift 1…5` sekme yapısı · `Ctrl T` yeni sekme · `Ctrl W` sekmeyi kapat · `F5` yenile
-- Tarayıcı sayfasında `Ctrl Tab` şeritte dolaş · Link Hub'da `V` kart/liste, `F` filtre
+- `Ctrl K` komut paleti · `F1` kısayol penceresi · `Alt 1…9` sayfalar · `Alt B` kenar çubuğunu daralt/genişlet
+- `Alt Shift 1…5` sekme yapısı · `Ctrl T` yeni sekme · `Ctrl W` sekmeyi kapat · `Ctrl Shift T` son kapanan sekmeyi geri aç · `F5` yenile
+- `Ctrl H` geçmiş paneli · Tarayıcı sayfasında `Ctrl Tab` şeritte dolaş · Link Hub'da `V` kart/liste, `F` filtre
 - `F11` tam ekran (her sayfadan; tarayıcıdaysa kabuk da gizlenir) · tam ekranda `Esc` çıkış,
   sol üstteki düğme kenar çubuğunu **geçici** açar
 - Sekmeyi sürükleyip **aşağıdaki alana bırak** → ayrı pencere · ayrı pencerede `Ctrl W`
@@ -1135,7 +1197,8 @@ src/main/
   opener.js     tarayıcıya URL teslimi, çok motorlu/çok tarayıcılı arama
   links.js      bağlantı kütüphanesi CRUD
   engines.js    harici arama motorları + doğrulama + operatör ayrıştırma + derin arama planı
-  tabs.js       WebContentsView sekme yönetimi (sıralama + ayrı pencereye ayırma + 1.0.0 oturum)
+  tabs.js       WebContentsView sekme yönetimi (sıralama + ayrı pencereye ayırma + 1.0.0 oturum
+                + 1.3.0: uyuyan sekmeler, çalışma alanı uygulama, kapanan sekme yığını)
   cleaner.js    çöp hedefleri + güvenli silme motoru (altı kilit, yönetici adımı, geçmiş)
   startup.js    başlangıç yöneticisi (StartupApproved baytları, .reg/JSON yedekleri)
   procs.js      süreç listesi, öncelik, korumalı sonlandırma, oyun anahtarları
@@ -1147,6 +1210,13 @@ src/main/
   audio.js      Web Audio GainNode yükselticisini gömülü sekmeye enjekte eder (1.1.0)
   repair.js     onar kataloğunun yürütme motoru + dört kilit + repairLog (1.1.0)
   security.js   altı katmanlı, salt okur güvenlik taraması + securityLog/securityRules (1.1.0)
+  history.js    göz atma geçmişi: 500 satır, tekrar birleştirme, başlık tamamlama, süzgeç (1.3.0)
+  workspaces.js adlandırılmış sekme kümeleri: 20 küme × 12 sekme, harf duyarsız ad (1.3.0)
+  installed.js  üç Uninstall kökünü okur, bileşen/güncelleme satırlarını eler, onaylı kaldırma (1.3.0)
+  ports.js      TCP Listen/Established + UDP dinleyicileri (PowerShell enum), salt okur (1.3.0)
+  defender.js   Defender hızlı tarama: Start-MpScan → MpCmdRun, securityLog'a 'defender' satırı (1.3.0)
+  downloads.js  will-download kancası, hız/ilerleme, duraklat/sürdür/iptal + 40 kayıt (1.2.0)
+                + 1.3.0: `isTabBusy` ile uyuyan sekme denetimi
   gpu.js        grafik adaptörü + sürücü sürümü/durumu algılama + çevrimiçi denetim
   profiles.js   oyun profilleri: izleyici, otomatik öncelik, geçici Game DVR kuralı, aday sınıflandırıcı
   schedule.js   haftalık görev XML'i, .reg yedekleri, güvenli zamanlanmış temizlik
@@ -1162,27 +1232,30 @@ src/main/
   store.js      %APPDATA%\Novus\novus-data.json (atomik yazım, eski veriyi taşır; 1.0.0'da
                 `session` ve `pendingInstall` alanları da burada yaşar)
   ipc.js        tüm IPC uçları
-  selftest.js   99 doğrulama (main + canlı arayüz probe'ları)
+  selftest.js   126 doğrulama (main + canlı arayüz probe'ları; `--launch` ile +2)
   win/registry.js  `reg export` tabanlı, UTF-16 güvenli registry okuyucu (REG_EXPAND_SZ dahil)
   win/clean-elevated.ps1  yönetici adımı yardımcısı (id → yol tablosu, UAC, sonuç/ilerleme)
-src/shared/         locales/tr.json + locales/en.json (1643 anahtar; ana süreç ve arayüz aynı
+src/shared/         locales/tr.json + locales/en.json (1863 anahtar; ana süreç ve arayüz aynı
                     dosyayı okur) · design-tokens.json (80 token, sekiz grup) ·
                     adblock-rules.txt (173 hazır kural) · repair-catalog.json (28 onarım, iki dilli)
                     · security-signatures.json (uygulamayla gelen imza seti)
 src/preload/    contextBridge → window.novus
 src/renderer/   React arayüzü (App.jsx, main.jsx)
-  components/   shell/ (Sidebar, TopBar, CommandPalette, AppShell), browser/ (TabStrip:
-                5 sekme yapısı + LayoutPreview + sürükle-bırak + sağ tık menüsü), boost/
-                (JunkCleaner, StartupManager, GameBoost, ProcessList, GpuDrivers,
-                ScheduledClean, GameProfiles, NetDiag), disk/ (DiskMap: treemap · halka · çubuk;
-                Analyses, SystemCards, HealthCard), repair/ (RepairCatalog, SecurityScan) — 1.1.0,
+  components/   shell/ (Sidebar, TopBar, CommandPalette, AppShell, ShortcutsDialog — 1.3.0),
+                browser/ (TabStrip: 5 sekme yapısı + LayoutPreview + sürükle-bırak + sağ tık menüsü
+                + uyku çipi — 1.3.0), boost/ (JunkCleaner, StartupManager, GameBoost, ProcessList,
+                GpuDrivers, ScheduledClean, GameProfiles, NetDiag, PortsList — 1.3.0),
+                disk/ (DiskMap: treemap · halka · çubuk; Analyses, SystemCards, HealthCard),
+                repair/ (RepairCatalog, SecurityScan, InstalledApps — 1.3.0),
                 AppLauncher, GamesLibrary, ui/, hub/, icons/ (+ engine-logos.js: 30 resmî marka
                 dosyasını içe aktarır), UpdateCard (güncelleme kartı) + LanguageGate (ilk açılış
                 sorusu) — 0.9.0
-  lib/          store, router (hash), omni, actions, api, nav, format, bus, cn, treemap,
-                overlay (açık popup sayacı), fullscreen (0.7.0 tam ekran durumu),
-                i18n (0.9.0: useT / tNow / setLang, sözlük aboneliği),
-                design (1.1.0: tokenları CSS değişkenine çevirir, <html> üstüne anında yazar)
+  lib/          store, router (hash), omni, actions, api, nav, format, bus, cn, treemap, fuzzy,
+                overlay (açık popup sayacı), fullscreen (0.7.0 tam ekran durumu), markdown (1.2.0:
+                güvenli sürüm notu çizici), i18n (0.9.0: useT / tNow / setLang, sözlük aboneliği),
+                design (1.1.0: tokenları CSS değişkenine çevirir, <html> üstüne anında yazar),
+                shortcuts (1.3.0: F1 penceresinin üç grubu, paletle aynı satırlar),
+                settings-search (1.3.0: 14 kartın anahtar + eş anlamlı arama tablosu)
   pages/        Hub, Browser, Search, Stream, Boost, Repair, Disk, Launcher, Icons, Settings
                 (Settings'te 1.0.0: SessionCard — kayıtlı şerit + anahtar + "Kaydı temizle";
                 1.1.0: DesignStudioCard, reklam engelleyici, ses yükseltici ve yedek karşılaştırma
@@ -1214,7 +1287,7 @@ eski `%APPDATA%\PCperform\pcperform-data.json` varsa bağlantılar/motorlar/ayar
 ## Doğrulama
 
 ```powershell
-npm run selftest    # === 109/109 passed ===
+npm run selftest    # === 126/126 passed ===
 npm run shot        # shots/{hub,browser,search,stream,boost,disk,launcher,icons,settings,palette}.png
                     # + browser-{pills,chrome,compact,vertical,switcher}.png
 npm run shot dropdown  # sekme yapısı menüsü: gömülü sayfa açıkken menüyü yutuyor mu
@@ -1234,6 +1307,8 @@ npm run shot session updatequeued  # 1.0.0: sekme oturumu kartı, kurulum sıras
 npm run shot repair design adblock audio repairdialog  # 1.1.0: Onar sayfası, stüdyo, engelleyici, yükseltici, onay diyaloğu
 npm run shot diskring diskbars eaters security  # 1.1.0: halka/çubuk haritası, sistem yiyenler, tarama kartı
 npm run shot downloads  # 1.2.0: indirme paneli (tarayıcı sayfası; geçmiş satırları bellekte tohumlanır)
+npm run shot shortcuts setsearch  # 1.3.0: F1 kısayol penceresi, Ayarlar araması (1/14 süzgeci)
+npm run shot installed ports      # 1.3.0: kurulu uygulamalar kartı + bağlantı noktaları (canlı tarama)
 ```
 
 **Çizilen sayfa denetlenir** (1.1.0): `--page=` değeri `src/main/index.js → SHOT_PAGES` listesinde
@@ -1371,6 +1446,33 @@ başlatmada dalgalanır. `--selftest` ayrıca `%TEMP%\novus-selftest` profilini 
 başlamadan **önce** siler: Electron kapanırken klasörü yeniden yarattığı için önceki
 çalıştırmanın rapor/yedek artıkları orada kalıyor.
 
+1.3.0 kontrolleri: **geçmiş deposu** — yalnızca http(s) kaydedilir, aynı adresin tekrarı satır açmaz
+zamanı tazeler (referans için `second.at` önce kopyalanır — `record` canlı satırı döndürür),
+`retitle` başlığı tamamlar, süzgeç ve 500 satır tavanı çalışır. **Geçmiş paneli** — `Ctrl H` açar,
+tohum kayıtlar en yeni önce gelir, arama kutusu süzer, tek satır silinir, satır sekmeye açılır,
+`Esc` kapatır ve overlay sayacı gömülü sayfayı kenara alır. **Çalışma alanları** — ad doğrulama ve
+harf duyarsız güncelleme, 20 küme × 12 sekme tavanı; `applyWorkspace` `replace` ile şeridi kurar
+(sabitler solda, ilk normal sekme etkin, kapananlar `Ctrl Shift T` yığına düşer), `append` yalnız
+kalan yere ekler, boş küme reddedilir; panelden "Set UI" kaydedilip "Aç" ile geri kurulur.
+**Uyuyan sekmeler** — `sleepAfter` 0 iken süpürme hiçbir şey yapmaz, süre dolunca yalnızca boşta
+arka plan sekmesi uyur (etkin, sabit, ayrılmış, ses çalan, indirmesi süren ve bul çubuğu açık
+olanlar muaf), şerit `sleeping` bayrağını görür ve uyandırmak adresi yeniden yükler; menüdeki
+**Bu sekmeyi uyut** ve uyku çipi arayüzden okunur. **`Ctrl Shift T` yığını** — yalnızca gezilebilir
+adresler düşer, yığın 25'te kırpılır, boşken `empty` döner. **Ayarlar araması** — "reklam" yalnızca
+reklam kartını bırakır, sayaç `1/14` olur, `Esc` temizler ve elenen kart DOM'da `display:none` ile
+kalır (iç durumu korunur). **F1 penceresi** — üç grup (`general`, `browser`, `hub`), on dokuz satır
+ve `F1 / Ctrl K / Ctrl T / Ctrl W / Ctrl Shift T / Ctrl H / Ctrl F / Ctrl Shift D` girişleri;
+açıkken `dialog:1` overlay olur, `Esc` kapatır, sayaç `0`'a döner. **Reklam listelerini yenileme**
+— ikinci çağrı değişimi bildirir, silinen dosya `missing` olur ama `listFiles`'te kalır ve kuralı
+yürürlükten kalkar; karttaki **Yenile** kayıp satırı `data-adblock-list-missing="1"` ile gösterir.
+**Kurulu uygulamalar** — güncelleme/bileşen eleme ve MSI `/I` → `/X` dönüşümü saf sınanır; kart satır
+çizer, **Kaldır** onay diyaloğunu açar ve kapatılır — hiçbir uygulama kaldırmaya girişilmez.
+**Bağlantı noktaları** — geçici TCP durumları elenir, UDP dinleyici sayılır, dinleyiciler önce
+sıralanır; kart canlı soketleri çizer, **Sonlandır** onay ister ve kapı `procs.kill`'in tek
+korumasını kullanır — hiçbir süreç öldürülmez. **Defender** — sentinel/exit ayrıştırma, log satırı
+biçimi ve diff atlaması; `quickScan` onaysız reddedilir, kart boşta `idle` kalır (tarama
+başlatılmaz). Bu kontrollerin ek yükü yüzünden `--selftest` bekçi süresi 5 → 10 dakikaya çıktı.
+
 ## Sonraki sürümler
 
 0.3.0 **çöp temizleyiciyi** (seçim + boyut önizleme + onay + ilerleme + geçmiş, altı
@@ -1409,17 +1511,23 @@ kayıtlık geçmiş), **sayfada bul** şeridini (`Ctrl F`), **sabitlenen ve sess
 sekmeleri**, **site başına reklam engeli** anahtarını + sekme sayacını, **onarım öncesi geri
 yükleme noktasını**, **zamanlanmış güvenlik nabzını** (haftalık üç katman) ve **diff rozetlerini**,
 **haftalık disk anlık görüntüsünü**, **Tasarım Stüdyosu'nun altı hazır profilini** + dışa/içe
-aktarmayı ve güvenli çiziciyle **Markdown sürüm notlarını** getirdi.
+aktarmayı ve güvenli çiziciyle **Markdown sürüm notlarını** getirdi. 1.3.0 **göz atma geçmişini**
+(`Ctrl H` paneli, 500 satır, tekrar birleştirme), **çalışma alanlarını** (adlı sekme kümeleri;
+panel + komut paleti), **uyuyan sekmeleri** (`sleepAfter` 15/30/60 dk + elle uyutma), **`Ctrl Shift T`
+ile son kapanan sekmeyi**, **Ayarlar aramasını** (14 kart, iki dilli eş anlamlılar), **F1 kısayol
+penceresini**, **reklam listelerini diskten yenilemeyi**, **kurulu uygulamalar yöneticisini**
+(kayıt defteri + onaylı kaldırma), **bağlantı noktaları kartını** (onaylı sonlandırma) ve
+**Defender hızlı taramayı** getirdi.
 
 Sırada (Başlatıcı'daki yol haritası kartı 1.1.0 ile yalnız imza maddesini gösteriyor; kalanlar depo
 tarafı plan):
 
 1. **Kod imzalama sertifikası**: zaman damgası ayarı hazır; `CSC_LINK` bağlanınca çıkan
    paketler imzalı olur.
-2. **Paketi yeniden almak**: `build.files` tüm `src/**/*`'i aldığı için 1.2.0 ile gelen
-   modüller (`downloads`, `markdown` dahil) asar'a girer; `npm run dist` koşulduktan sonra
-   `release/win-unpacked/Novus.exe --selftest` ile 109 doğrulamanın paketlenmiş hali de
-   yeniden denetlenmelidir.
-3. **Reklam listelerini otomatik tazeleme**: hazır kural seti uygulamayla gelir; kullanıcının
-   kendi indirdiği EasyList yedeğinin periyodik yenilenmesi bilinçli olarak elle bırakıldı
-   (uygulama ağa çıkıp kural indirmiyor).
+2. **Paketi yeniden almak**: `build.files` tüm `src/**/*`'i aldığı için 1.3.0 ile gelen
+   modüller (`history`, `workspaces`, `installed`, `ports`, `defender` dahil) asar'a girer;
+   `npm run dist` koşulduktan sonra `release/win-unpacked/Novus.exe --selftest` ile 126
+   doğrulamanın paketlenmiş hali de yeniden denetlenmelidir.
+3. **Reklam listelerini otomatik tazeleme**: hazır kural seti uygulamayla gelir; 1.3.0 kullanıcının
+   kendi indirdiği EasyList yedeğini diskten yenilemesi için **Yenile** düğmesini getirdi, ama
+   periyodik/otomatik yenileme bilinçli olarak yok — uygulama ağa çıkıp kural indirmiyor.

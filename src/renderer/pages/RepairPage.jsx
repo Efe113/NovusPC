@@ -2,6 +2,7 @@ import { useT } from '../lib/i18n';
 import { Icon } from '../components/icons';
 import RepairCatalog from '../components/repair/RepairCatalog';
 import SecurityScan from '../components/repair/SecurityScan';
+import InstalledApps from '../components/repair/InstalledApps';
 import JunkCleaner from '../components/boost/JunkCleaner';
 import StartupManager from '../components/boost/StartupManager';
 import GameBoost from '../components/boost/GameBoost';
@@ -17,6 +18,8 @@ import GameProfiles from '../components/boost/GameProfiles';
  * something. Two more follow them for the same reason: the weekly job and the game profiles.
  * The new half is the catalogue of 28 Windows repairs (src/main/repair.js) and, under it, the layered
  * security scan (src/main/security.js) that reads the machine without touching it.
+ * 1.3.0 adds the installed apps manager (src/main/installed.js) under the task list: registry
+ * uninstall keys, search, sort and an uninstall that opens the vendor's own window behind a confirm.
  */
 export default function RepairPage() {
   const t = useT();
@@ -50,6 +53,10 @@ export default function RepairPage() {
 
       <Section icon="list-checks" title={t('rp.page.tasks')} desc={t('rp.page.tasksDesc')}>
         <ProcessList />
+      </Section>
+
+      <Section icon="package" title={t('rp.page.apps')} desc={t('rp.page.appsDesc')}>
+        <InstalledApps />
       </Section>
 
       <Section icon="calendar" title={t('rp.page.maintenance')} desc={t('rp.page.maintenanceDesc')}>

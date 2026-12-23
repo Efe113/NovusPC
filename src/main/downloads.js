@@ -110,6 +110,16 @@ function find(id) {
   return rows.find((row) => row.id === id) ?? history().find((row) => row && row.id === id) ?? null;
 }
 
+/** Uyuyan sekme denetimi (1.3.0): bu webContents üzerinden süren bir indirme var mı? */
+function isTabBusy(webContentsId) {
+  const id = Number(webContentsId) || 0;
+  if (!id) return false;
+  for (const record of active.values()) {
+    if (record.wcId === id) return true;
+  }
+  return false;
+}
+
 /* Same rule the tab strip follows (`src/main/tabs.js`): a screenshot run reports real numbers but
    never writes to the operator's profile. The self test stays quiet-free on purpose — it runs in
    its own temp profile and proves that history really lands in the store. */
@@ -199,7 +209,7 @@ function finish(record, state) {
   });
 }
 
-function start(item) {
+function start(item, webContents) {
   const folder = basePath();
   try {
     fs.mkdirSync(folder, { recursive: true });
@@ -221,7 +231,7 @@ function start(item) {
     speed: 0,
   };
   item.setSavePath(savePath);
-  const record = { item, entry, lastBytes: entry.receivedBytes, lastAt: Date.now() };
+  const record = { item, entry, lastBytes: entry.receivedBytes, lastAt: Date.now(), wcId: Number(webContents?.id) || 0 };
   active.set(entry.id, record);
   rows.unshift(entry);
 
@@ -236,7 +246,7 @@ function start(item) {
 function attach(emitFn) {
   if (typeof emitFn === 'function') onEvent = emitFn;
   if (attached) return { ok: true, already: true };
-  session.defaultSession.on('will-download', (_event, item) => start(item));
+  session.defaultSession.on('will-download', (_event, item, webContents) => start(item, webContents));
   attached = true;
   return { ok: true };
 }
@@ -335,6 +345,7 @@ module.exports = {
   open,
   reveal,
   setBaseDir,
+  isTabBusy,
   quiet,
   HISTORY_LIMIT,
 };

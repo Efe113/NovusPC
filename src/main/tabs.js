@@ -21,6 +21,15 @@
  * 1.2.0 adds pinned tabs (kept at the left of the strip and protected from closing) and a per-tab
  * mute switch that reaches the view directly. The pin survives the session; mute is a moment's
  * decision and starts unmuted on the next boot.
+ *
+ * 1.3.0 adds two browser memories: every main-frame navigation is written to the browsing history
+ * (src/main/history.js) so the panel and Ctrl+H can search it, and the last closed tabs are kept
+ * on a bounded in-memory stack so Ctrl+Shift+T can bring one back. Sleeping tabs build on the same
+ * lazy view: an idle background tab drops its WebContentsView after `settings.sleepAfter` minutes
+ * (pinned, audible, downloading, searching and active tabs are exempt) and a fresh view reloads its
+ * address when the tab is next activated. A torn-off window is never put to sleep. Named workspaces
+ * (src/main/workspaces.js) are applied here too: `applyWorkspace` rebuilds the strip from a saved
+ * set (replace or append) through the same deferred-load path as the session restore.
  */
 
 const { WebContentsView, BrowserWindow, Menu, screen } = require('electron');
@@ -28,8 +37,16 @@ const lang = require('./lang');
 const store = require('./store');
 const adblock = require('./adblock');
 const audio = require('./audio');
+const history = require('./history');
+const downloads = require('./downloads');
 
 const TAB_LIMIT = 12;
+/** Closed tabs remembered for Ctrl+Shift+T; the oldest entry falls off first. */
+const CLOSED_LIMIT = 25;
+/** Idle minutes a background tab may keep its process; 0 is off. The only accepted values (1.3.0). */
+const SLEEP_CHOICES = [0, 15, 30, 60];
+/** How often the sleeping sweep runs; the setting is read on every tick, so changes apply at once. */
+const SLEEP_TICK_MS = 60 * 1000;
 /** Addresses that may come back on their own; anything else is dropped at restore time. */
 const RESTORABLE = /^(https?:\/\/|about:blank$)/i;
 
@@ -81,6 +98,11 @@ class TabManager {
     this.sessionTimer = null;
     /** One debounced strip broadcast for the per-tab blocked counter (1.2.0). */
     this.blockedTimer = null;
+    /** Ctrl+Shift+T yığını (1.3.0): kapanan sekmelerin adresi ve başlığı, en yeni sonda. */
+    this.closedStack = [];
+    /** Uyuyan sekme denetimi (1.3.0): dakikada bir boşta kalan arka plan sekmelerine bakar. */
+    this.sleepTimer = setInterval(() => this.sweepSleep(), SLEEP_TICK_MS);
+    this.sleepTimer.unref?.();
     /* Reklam engelleyici (1.2.0): engellenen her istek, onu isteyen sekmenin sayacına yazılır.
        Kanca burada bir kez kurulur; adblock sekme diye bir şey bilmez, yalnızca webContents id'sini
        geri çağırır. */
@@ -97,24 +119,42 @@ class TabManager {
       /* Whether a page is currently parented into the window. DOM overlays (popups, the
          fullscreen peek rail) have to detach the view to be visible at all. */
       attached: Boolean(this.attached),
+      /* Ctrl+Shift+T yığınında kaç sekme bekliyor (1.3.0). */
+      closed: this.closedStack.length,
       tabs: this.order
         .map((id) => this.tabs.get(id))
         .filter(Boolean)
-        .map((tab) => ({
-          id: tab.id,
-          title: tab.title,
-          url: tab.url,
-          favicon: tab.favicon,
-          loading: tab.view.webContents.isLoading(),
-          crashed: tab.crashed,
-          detached: this.detached.has(tab.id),
-          pinned: Boolean(tab.pinned),
-          muted: Boolean(tab.muted),
-          blocked: Number(tab.blocked) || 0,
-          canGoBack: tab.view.webContents.canGoBack(),
-          canGoForward: tab.view.webContents.canGoForward(),
-        })),
+        .map((tab) => {
+          const wc = this.#wc(tab);
+          return {
+            id: tab.id,
+            title: tab.title,
+            url: tab.url,
+            favicon: tab.favicon,
+            loading: Boolean(wc && wc.isLoading()),
+            crashed: tab.crashed,
+            detached: this.detached.has(tab.id),
+            pinned: Boolean(tab.pinned),
+            muted: Boolean(tab.muted),
+            /* Uyuyan sekme (1.3.0): görünüm yok, adres ve başlık şeritte kalır. */
+            sleeping: Boolean(tab.sleeping),
+            blocked: Number(tab.blocked) || 0,
+            canGoBack: Boolean(wc && wc.canGoBack()),
+            canGoForward: Boolean(wc && wc.canGoForward()),
+          };
+        }),
     };
+  }
+
+  /** Canlı webContents ya da null: uyuyan sekmede görünüm yoktur (1.3.0). */
+  #wc(tab) {
+    const wc = tab?.view?.webContents;
+    if (!wc) return null;
+    try {
+      return wc.isDestroyed() ? null : wc;
+    } catch {
+      return null;
+    }
   }
 
   #sync() {
@@ -125,9 +165,8 @@ class TabManager {
   /** The strip id whose view is `webContentsId`, or null for a request from another process (1.2.0). */
   tabIdOf(webContentsId) {
     for (const [id, tab] of this.tabs) {
-      try {
-        if (tab.view.webContents.id === webContentsId) return id;
-      } catch { /* a destroyed view cannot be matched */ }
+      const wc = this.#wc(tab);
+      if (wc && wc.id === webContentsId) return id;
     }
     return null;
   }
@@ -254,9 +293,12 @@ class TabManager {
       this.#focusDetached(id);
       return;
     }
+    /* Uyuyan sekme (1.3.0): taze görünüm kurulur, adres yeniden yüklenir. */
+    if (tab.sleeping) this.#wake(tab);
+    if (!tab.view) return;
     if (this.attached && this.attached !== id) {
       const previous = this.tabs.get(this.attached);
-      if (previous) {
+      if (previous?.view) {
         try {
           win.contentView.removeChildView(previous.view);
         } catch { /* already detached */ }
@@ -268,6 +310,8 @@ class TabManager {
     tab.view.setBounds(this.bounds);
     if (typeof tab.view.setBorderRadius === 'function') tab.view.setBorderRadius(10);
     this.attached = id;
+    /* Boşta uyutma sayacı (1.3.0): sekme her görünür olduğunda sıfırdan başlar. */
+    tab.lastActive = Date.now();
     /* A restored tab holds its address until it is actually looked at; the page is fetched the
        first time the tab becomes the visible one. `restoring` holds that back so reopening eight
        tabs starts one request, not eight. */
@@ -279,7 +323,100 @@ class TabManager {
     const pending = tab.pendingUrl;
     tab.pendingUrl = '';
     if (!pending) return;
-    tab.view.webContents.loadURL(pending).catch(() => {});
+    const wc = this.#wc(tab);
+    if (!wc) return;
+    wc.loadURL(pending).catch(() => {});
+  }
+
+  /**
+   * Create the view and wire every listener a tab needs (1.3.0: also runs when a sleeping tab wakes).
+   * `initialUrl` is what the audio controller hears as the host until the first document arrives.
+   */
+  #buildView(tab, initialUrl) {
+    const id = tab.id;
+    const view = new WebContentsView({
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        spellcheck: true,
+      },
+    });
+    tab.view = view;
+    const wc = view.webContents;
+    wc.setAudioMuted(tab.muted);
+    /* Reklam engelleyici (1.1.0): the network rules cancel the request, this hides the empty frame the
+       ad slot leaves behind. `dom-ready` fires for every new document, so each visited page is dressed
+       again and a tab opened before a list was imported still picks the change up on its next load. */
+    wc.on('dom-ready', () => {
+      adblock.applyCosmetics(wc);
+      /* Ses yükseltici (1.1.0): every document gets the gain-node controller, at the level this host was
+         last left at. At %100 the script only defines the controller, so an untouched page keeps its own
+         audio path entirely. The address is read back from the view, not from `target`, because a redirect
+         or a typed-in navigation means the page is no longer the one that was asked for. */
+      audio.register(id, wc, wc.getURL());
+    });
+    /* A blank tab is never navigated, so `dom-ready` will not fire for it before the user types an address.
+       Registering here gives every tab a row from the moment it exists — otherwise the toolbar knob would
+       be looking at a tab main has never heard of and refuse the very first move. */
+    audio.register(id, wc, initialUrl);
+    /* Ses durumu (1.3.0): ses çalan arka plan sekmesi otomatik uykuya girmez. */
+    wc.on('audio-state-changed', (_event, audible) => {
+      tab.audible = Boolean(audible);
+    });
+
+    wc.on('page-title-updated', (_e, title) => {
+      tab.title = title;
+      /* Geçmiş (1.3.0): başlık gezintiden sonra gelir; en yeni eşleşen satırı tamamlar. */
+      history.retitle(tab.url, title);
+      // A torn-off tab shows its own title in its own title bar.
+      const child = this.detached.get(tab.id);
+      if (child && !child.isDestroyed()) child.setTitle(title || lang.t('tabmenu.title'));
+      this.#sync();
+    });
+    wc.on('page-favicon-updated', (_e, icons) => {
+      tab.favicon = icons?.[0] ?? '';
+      this.#sync();
+    });
+    wc.on('did-navigate', (_e, navUrl) => {
+      tab.url = navUrl;
+      /* Yeni belge, yeni sayım: engellenen istek rozeti yalnızca o an açık sayfayı anlatır (1.2.0). */
+      tab.blocked = 0;
+      /* Geçmiş (1.3.0): başlık henüz gelmedi, `page-title-updated` tamamlayacak. */
+      history.record(navUrl, '');
+      this.#sync();
+    });
+    wc.on('did-navigate-in-page', (_e, navUrl, isMainFrame) => {
+      if (isMainFrame) {
+        tab.url = navUrl;
+        /* Tek sayfa uygulamalarında adres değişimi de bir ziyarettir (1.3.0). */
+        history.record(navUrl, tab.title);
+      }
+      this.#sync();
+    });
+    wc.on('did-start-loading', () => this.#sync());
+    wc.on('did-stop-loading', () => this.#sync());
+    wc.on('render-process-gone', () => {
+      tab.crashed = true;
+      this.#sync();
+    });
+    /* Bul sayfası (1.2.0): `findInPage` sonucu asenkron gelir; eşleşme sayısı ve etkin sıra arayüze
+       `tabs:found` olarak akar. Dinleyici webContents'e bağlıdır, sekme kapanınca kendiliğinden gider. */
+    wc.on('found-in-page', (_event, result) => {
+      this.emit('tabs:found', {
+        id,
+        requestId: result?.requestId ?? 0,
+        activeMatchOrdinal: result?.activeMatchOrdinal ?? 0,
+        matches: result?.matches ?? 0,
+        finalUpdate: Boolean(result?.finalUpdate),
+      });
+    });
+    // Popups (target=_blank, window.open) become Novus tabs instead of stray windows.
+    wc.setWindowOpenHandler(({ url: targetUrl }) => {
+      this.createTab(targetUrl, { activate: true });
+      return { action: 'deny' };
+    });
+    return view;
   }
 
   /**
@@ -306,80 +443,28 @@ class TabManager {
     const target = resolveAddress(url);
 
     const id = (this.seq += 1);
-    const view = new WebContentsView({
-      webPreferences: {
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-        spellcheck: true,
-      },
-    });
-    const tab = { id, view, title: options.title || lang.t('tab.new'), url: target, favicon: '', crashed: false, pendingUrl: '', pinned: Boolean(options.pinned), muted: Boolean(options.muted), blocked: 0 };
+    const tab = {
+      id,
+      view: null,
+      title: options.title || lang.t('tab.new'),
+      url: target,
+      favicon: '',
+      crashed: false,
+      pendingUrl: '',
+      pinned: Boolean(options.pinned),
+      muted: Boolean(options.muted),
+      blocked: 0,
+      /* Uyuyan sekme (1.3.0): görünüm `#buildView` ile kurulur, `lastActive` boşta kalma sayacıdır. */
+      sleeping: false,
+      audible: false,
+      finding: false,
+      lastActive: Date.now(),
+    };
     this.tabs.set(id, tab);
     this.order.push(id);
     if (tab.pinned) this.#leftPinned();
 
-    const wc = view.webContents;
-    wc.setAudioMuted(tab.muted);
-    /* Reklam engelleyici (1.1.0): the network rules cancel the request, this hides the empty frame the
-       ad slot leaves behind. `dom-ready` fires for every new document, so each visited page is dressed
-       again and a tab opened before a list was imported still picks the change up on its next load. */
-    wc.on('dom-ready', () => {
-      adblock.applyCosmetics(wc);
-      /* Ses yükseltici (1.1.0): every document gets the gain-node controller, at the level this host was
-         last left at. At %100 the script only defines the controller, so an untouched page keeps its own
-         audio path entirely. The address is read back from the view, not from `target`, because a redirect
-         or a typed-in navigation means the page is no longer the one that was asked for. */
-      audio.register(id, wc, wc.getURL());
-    });
-    /* A blank tab is never navigated, so `dom-ready` will not fire for it before the user types an address.
-       Registering here gives every tab a row from the moment it exists — otherwise the toolbar knob would
-       be looking at a tab main has never heard of and refuse the very first move. */
-    audio.register(id, wc, target);
-
-    wc.on('page-title-updated', (_e, title) => {
-      tab.title = title;
-      // A torn-off tab shows its own title in its own title bar.
-      const child = this.detached.get(tab.id);
-      if (child && !child.isDestroyed()) child.setTitle(title || lang.t('tabmenu.title'));
-      this.#sync();
-    });
-    wc.on('page-favicon-updated', (_e, icons) => {
-      tab.favicon = icons?.[0] ?? '';
-      this.#sync();
-    });
-    wc.on('did-navigate', (_e, navUrl) => {
-      tab.url = navUrl;
-      /* Yeni belge, yeni sayım: engellenen istek rozeti yalnızca o an açık sayfayı anlatır (1.2.0). */
-      tab.blocked = 0;
-      this.#sync();
-    });
-    wc.on('did-navigate-in-page', (_e, navUrl, isMainFrame) => {
-      if (isMainFrame) tab.url = navUrl;
-      this.#sync();
-    });
-    wc.on('did-start-loading', () => this.#sync());
-    wc.on('did-stop-loading', () => this.#sync());
-    wc.on('render-process-gone', () => {
-      tab.crashed = true;
-      this.#sync();
-    });
-    /* Bul sayfası (1.2.0): `findInPage` sonucu asenkron gelir; eşleşme sayısı ve etkin sıra arayüze
-       `tabs:found` olarak akar. Dinleyici webContents'e bağlıdır, sekme kapanınca kendiliğinden gider. */
-    wc.on('found-in-page', (_event, result) => {
-      this.emit('tabs:found', {
-        id,
-        requestId: result?.requestId ?? 0,
-        activeMatchOrdinal: result?.activeMatchOrdinal ?? 0,
-        matches: result?.matches ?? 0,
-        finalUpdate: Boolean(result?.finalUpdate),
-      });
-    });
-    // Popups (target=_blank, window.open) become Novus tabs instead of stray windows.
-    wc.setWindowOpenHandler(({ url: targetUrl }) => {
-      this.createTab(targetUrl, { activate: true });
-      return { action: 'deny' };
-    });
+    this.#buildView(tab, target);
 
     const background = options.activate === false;
     if (!background) {
@@ -392,7 +477,7 @@ class TabManager {
     if (options.defer && target !== 'about:blank') {
       tab.pendingUrl = target;
     } else if (target !== 'about:blank') {
-      wc.loadURL(target).catch(() => {});
+      tab.view.webContents.loadURL(target).catch(() => {});
     }
     this.#sync();
     return { id, url: target, active: !background };
@@ -457,8 +542,96 @@ class TabManager {
     if (!tab) return { ok: false, error: lang.t('tab.missing') };
     tab.muted = Boolean(muted);
     try {
-      tab.view.webContents.setAudioMuted(tab.muted);
+      const wc = this.#wc(tab);
+      if (wc) wc.setAudioMuted(tab.muted);
     } catch { /* crashed renderer */ }
+    this.#sync();
+    return { ok: true, ...this.snapshot() };
+  }
+
+  /* --------------------------------------------------------- sleeping tabs (1.3.0) */
+
+  /** Taze görünüm kurar ve sekmenin adresini yeniden yükler; `#makeActive` çağırır. */
+  #wake(tab) {
+    if (!tab?.sleeping) return;
+    tab.sleeping = false;
+    tab.crashed = false;
+    tab.audible = false;
+    this.#buildView(tab, tab.url);
+    tab.lastActive = Date.now();
+    const wc = this.#wc(tab);
+    if (wc && /^https?:\/\//i.test(tab.url || '')) {
+      wc.loadURL(tab.url).catch(() => {});
+    }
+  }
+
+  /** Görünümü kapatır; adres, başlık ve simge şeritte kalır. Ses yükseltici kaydı bırakılır. */
+  #sleepTab(tab) {
+    if (!tab || tab.sleeping) return false;
+    const view = tab.view;
+    const wc = this.#wc(tab);
+    if (wc) {
+      try {
+        const live = wc.getURL();
+        if (live && /^https?:\/\//i.test(live)) tab.url = live;
+      } catch { /* navigating away */ }
+    }
+    tab.sleeping = true;
+    tab.audible = false;
+    tab.finding = false;
+    tab.crashed = false;
+    tab.blocked = 0;
+    tab.pendingUrl = '';
+    tab.view = null;
+    audio.forget(tab.id);
+    try {
+      view?.webContents.close();
+    } catch { /* already gone */ }
+    return true;
+  }
+
+  /**
+   * Boşta kalan arka plan sekmelerini uyutur. Etkin sekme, sabit sekmeler, ses çalanlar, indirme
+   * yapanlar, bul çubuğu açık olanlar ve ayrı penceredekiler muaf. `sleepAfter` 0 ise hiçbir şey
+   * yapılmaz. Zamanlayıcı dakikada bir çağırır; selftest `now` vererek elle tetikler.
+   * @returns {{swept: number}}
+   */
+  sweepSleep(now = Date.now()) {
+    if (this.disposed) return { swept: 0 };
+    const raw = Number(store.get().settings.sleepAfter);
+    const minutes = SLEEP_CHOICES.includes(raw) ? raw : 30;
+    if (minutes <= 0) return { swept: 0 };
+    const limit = minutes * 60 * 1000;
+    let swept = 0;
+    for (const id of [...this.order]) {
+      const tab = this.tabs.get(id);
+      if (!tab || tab.sleeping) continue;
+      if (id === this.activeId || this.attached === id) continue;
+      if (this.detached.has(id) || tab.pinned || tab.finding || tab.audible) continue;
+      const wc = this.#wc(tab);
+      if (!wc) continue;
+      try {
+        if (wc.isCurrentlyAudible()) continue;
+      } catch { /* destroyed mid-check */ }
+      if (downloads.isTabBusy(wc.id)) continue;
+      if (now - (tab.lastActive || 0) < limit) continue;
+      if (this.#sleepTab(tab)) swept += 1;
+    }
+    if (swept > 0) this.#sync();
+    return { swept };
+  }
+
+  /**
+   * Tab menüsünden "Bu sekmeyi uyut" (1.3.0). Etkin sekme ve ayrı penceredeki sekme uyutulmaz.
+   * @returns {{ok?: boolean, already?: boolean, error?: string} & ReturnType<TabManager['snapshot']>}
+   */
+  sleepTab(id = null) {
+    const tab = this.tabs.get(id);
+    if (!tab) return { error: lang.t('tab.missing'), ...this.snapshot() };
+    if (tab.sleeping) return { ok: true, already: true, ...this.snapshot() };
+    if (id === this.activeId || this.attached === id) return { error: lang.t('tab.sleepActive'), ...this.snapshot() };
+    if (this.detached.has(id)) return { error: lang.t('tab.sleepDetached'), ...this.snapshot() };
+    this.#sleepTab(tab);
     this.#sync();
     return { ok: true, ...this.snapshot() };
   }
@@ -508,6 +681,8 @@ class TabManager {
     if (this.detached.has(id)) return { error: lang.t('detach.already') };
     const main = this.getWindow();
     if (!main || main.isDestroyed()) return { error: lang.t('detach.noWindow') };
+    /* Uyuyan sekme (1.3.0): ayrı pencereye taşınmadan önce taze görünümüyle uyandırılır. */
+    if (tab.sleeping) this.#wake(tab);
 
     const anchor = Number.isFinite(point?.x) && Number.isFinite(point?.y) ? point : screen.getCursorScreenPoint();
     const area = screen.getDisplayNearestPoint(anchor).workArea;
@@ -662,7 +837,7 @@ class TabManager {
     if (child) {
       this.detached.delete(id);
       try {
-        child.contentView.removeChildView(tab.view);
+        if (tab.view) child.contentView.removeChildView(tab.view);
       } catch { /* already gone */ }
       this.#teardown(tab);
       if (!child.isDestroyed()) child.close();
@@ -670,19 +845,25 @@ class TabManager {
     const win = this.getWindow();
     if (win && this.attached === id) {
       try {
-        win.contentView.removeChildView(tab.view);
+        if (tab.view) win.contentView.removeChildView(tab.view);
       } catch { /* ignore */ }
       this.attached = null;
     }
     // Prefer the tab to the right of the closed one, so Ctrl+W feels predictable.
     const index = this.order.indexOf(id);
     const neighbour = this.order[index + 1] ?? this.order[index - 1] ?? null;
+    /* Ctrl+Shift+T (1.3.0): kapanan her gezilebilir sekme yığına düşer; about:blank geri açılmaz. */
+    if (!this.disposed && /^https?:\/\//i.test(tab.url || '')) {
+      this.closedStack.push({ url: tab.url, title: tab.title || '' });
+      if (this.closedStack.length > CLOSED_LIMIT) this.closedStack.splice(0, this.closedStack.length - CLOSED_LIMIT);
+    }
     this.order = this.order.filter((x) => x !== id);
     this.tabs.delete(id);
     audio.forget(id);
     try {
-      tab.view.webContents.close();
+      tab.view?.webContents.close();
     } catch { /* ignore */ }
+    tab.view = null;
 
     if (this.activeId === id) {
       this.activeId = this.order.includes(neighbour) ? neighbour : (this.order[0] ?? null);
@@ -692,10 +873,95 @@ class TabManager {
     return this.snapshot();
   }
 
+  /**
+   * Ctrl+Shift+T (1.3.0): en son kapanan sekmeyi geri açar. Sekme sınırına takılan satır yığında
+   * kalır, böylece kullanıcı bir sekme kapatınca aynı kısayol yeniden dener.
+   * @returns {{ok?: boolean, id?: number, url?: string, closed?: number, error?: string, empty?: boolean}}
+   */
+  reopenClosed() {
+    while (this.closedStack.length) {
+      const entry = this.closedStack[this.closedStack.length - 1];
+      if (!entry || !/^https?:\/\//i.test(entry.url || '')) {
+        this.closedStack.pop();
+        continue;
+      }
+      const res = this.createTab(entry.url, { title: entry.title || undefined, activate: true });
+      if (res?.error) return { error: res.error };
+      this.closedStack.pop();
+      return { ok: true, id: res.id, url: entry.url, closed: this.closedStack.length };
+    }
+    return { error: lang.t('tab.reopenNone'), empty: true, closed: 0 };
+  }
+
+  /* ----------------------------------------------------------- workspaces (1.3.0) */
+
+  /**
+   * Çalışma alanı uygula. `replace`: açık sekmeler kapatılır (kapananlar Ctrl+Shift+T yığınına düşer,
+   * böylece yanlış kümeye geçen kullanıcı sekmelerini tek tek geri alabilir), küme sabitler solda
+   * olacak şekilde kurulur ve ilk normal sekme etkinleşir; yalnızca o sekme yüklenir, diğerleri ilk
+   * tıklanışta açılır — oturum geri yüklemesiyle aynı yol. `append`: yer varsa küme mevcut şeridin
+   * arkasına eklenir, etkin sekme değişmez.
+   * @param {Array<{url:string, title?:string, pinned?:boolean}>} entries
+   * @param {'replace'|'append'} [mode]
+   * @returns {{ok?: boolean, mode?: string, added?: number, closed?: number, skipped?: number, activeId?: number|null, error?: string}}
+   */
+  applyWorkspace(entries, mode = 'replace') {
+    const clean = (Array.isArray(entries) ? entries : [])
+      .map((entry) => ({
+        url: resolveAddress(entry?.url),
+        title: String(entry?.title ?? '').trim(),
+        pinned: Boolean(entry?.pinned),
+      }))
+      .filter((entry) => RESTORABLE.test(entry.url))
+      .slice(0, TAB_LIMIT);
+    if (!clean.length) return { error: lang.t('ws.errEmpty') };
+    const ids = [];
+    let skipped = 0;
+    if (mode === 'append') {
+      const room = Math.max(0, TAB_LIMIT - this.order.length);
+      const use = clean.slice(0, room);
+      skipped = clean.length - use.length;
+      if (!use.length) return { error: lang.t('tab.limit', { limit: TAB_LIMIT }) };
+      for (const entry of use) {
+        const res = this.createTab(entry.url, { defer: true, title: entry.title || undefined, pinned: entry.pinned, activate: false });
+        if (res?.id != null) ids.push(res.id);
+        else skipped += 1;
+      }
+      this.#sync();
+      return { ok: ids.length > 0, mode: 'append', added: ids.length, skipped, activeId: this.activeId };
+    }
+    const ordered = [...clean.filter((entry) => entry.pinned), ...clean.filter((entry) => !entry.pinned)];
+    let closed = 0;
+    this.restoring = true;
+    try {
+      for (const id of [...this.order]) {
+        const before = this.tabs.size;
+        this.close(id, { force: true });
+        if (this.tabs.size < before) closed += 1;
+      }
+      for (const entry of ordered) {
+        const res = this.createTab(entry.url, { defer: true, title: entry.title || undefined, pinned: entry.pinned, activate: false });
+        if (res?.id != null) ids.push(res.id);
+        else skipped += 1;
+      }
+    } finally {
+      this.restoring = false;
+    }
+    /* Etkinleştirme `restoring` kapandıktan sonra: `#makeActive` bekleyen adresi ancak o zaman yükler. */
+    if (ids.length) {
+      const firstNormal = ids.find((id) => !this.tabs.get(id)?.pinned);
+      this.activate(firstNormal ?? ids[0]);
+    }
+    this.#sync();
+    return { ok: ids.length > 0, mode: 'replace', added: ids.length, closed, skipped, activeId: this.activeId };
+  }
+
   #withActive(fn) {
     const tab = this.tabs.get(this.activeId);
     if (!tab) return null;
-    fn(tab);
+    const wc = this.#wc(tab);
+    if (!wc) return null;
+    fn(tab, wc);
     return tab;
   }
 
@@ -705,37 +971,45 @@ class TabManager {
     tab.crashed = false;
     // An explicit address beats the one the session restore parked.
     tab.pendingUrl = '';
-    tab.view.webContents.loadURL(url).catch((err) => {
+    /* Uyuyan sekmede görünüm yoktur (1.3.0): adres tazelenir, sekme uyandığında yüklenir. */
+    if (tab.sleeping) {
+      tab.url = url;
+      this.#sync();
+      return { ok: true };
+    }
+    const wc = this.#wc(tab);
+    if (!wc) return { ok: false, error: lang.t('tab.missing') };
+    wc.loadURL(url).catch((err) => {
       this.emit('tabs:error', { id: tab.id, message: err.message });
     });
     return { ok: true };
   }
 
   back() {
-    const tab = this.#withActive((t) => t.view.webContents.goBack());
+    const tab = this.#withActive((_t, wc) => wc.goBack());
     return Boolean(tab);
   }
 
   forward() {
-    const tab = this.#withActive((t) => t.view.webContents.goForward());
+    const tab = this.#withActive((_t, wc) => wc.goForward());
     return Boolean(tab);
   }
 
   reload() {
-    const tab = this.#withActive((t) => t.view.webContents.reload());
+    const tab = this.#withActive((_t, wc) => wc.reload());
     return Boolean(tab);
   }
 
   stop() {
-    const tab = this.#withActive((t) => t.view.webContents.stop());
+    const tab = this.#withActive((_t, wc) => wc.stop());
     return Boolean(tab);
   }
 
   zoom(direction) {
-    const tab = this.#withActive((t) => {
-      const current = t.view.webContents.getZoomFactor();
+    const tab = this.#withActive((_t, wc) => {
+      const current = wc.getZoomFactor();
       const next = Math.min(3, Math.max(0.5, current + direction * 0.1));
-      t.view.webContents.setZoomFactor(Number(next.toFixed(2)));
+      wc.setZoomFactor(Number(next.toFixed(2)));
     });
     return Boolean(tab);
   }
@@ -752,14 +1026,19 @@ class TabManager {
     const id = options.id ?? this.activeId;
     const tab = this.tabs.get(id);
     if (!tab) return { ok: false, requestId: 0, activeMatchOrdinal: 0, matches: 0 };
-    const wc = tab.view.webContents;
+    const wc = this.#wc(tab);
+    if (!wc) return { ok: false, requestId: 0, activeMatchOrdinal: 0, matches: 0 };
     const query = String(text ?? '');
     if (!query) {
+      /* Bul çubuğu kapandı: sekme artık uyku muafiyetine ihtiyaç duymaz (1.3.0). */
+      tab.finding = false;
       try {
         wc.stopFindInPage('clearSelection');
       } catch { /* crashed renderer */ }
       return { ok: true, id, requestId: 0, activeMatchOrdinal: 0, matches: 0 };
     }
+    /* 1.3.0: aranan sekme boşta uyutulmaz. */
+    tab.finding = true;
     const requestId = wc.findInPage(query, {
       forward: options.forward !== false,
       findNext: Boolean(options.fresh),
@@ -773,8 +1052,11 @@ class TabManager {
     const allowed = action === 'keepSelection' || action === 'activateSelection' ? action : 'clearSelection';
     const tab = this.tabs.get(this.activeId);
     if (!tab) return { ok: false };
+    tab.finding = false;
+    const wc = this.#wc(tab);
+    if (!wc) return { ok: false };
     try {
-      tab.view.webContents.stopFindInPage(allowed);
+      wc.stopFindInPage(allowed);
     } catch { /* crashed renderer */ }
     return { ok: true };
   }
@@ -793,7 +1075,7 @@ class TabManager {
     };
     this.bounds = next;
     const tab = this.tabs.get(this.attached ?? this.activeId);
-    if (tab) tab.view.setBounds(next);
+    if (tab?.view) tab.view.setBounds(next);
     return next;
   }
 
@@ -802,7 +1084,7 @@ class TabManager {
     const win = this.getWindow();
     if (!win || !this.attached) return;
     const tab = this.tabs.get(this.attached);
-    if (tab) {
+    if (tab?.view) {
       try {
         win.contentView.removeChildView(tab.view);
       } catch { /* ignore */ }

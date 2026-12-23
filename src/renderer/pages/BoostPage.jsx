@@ -13,6 +13,7 @@ import { Tooltip } from '../components/ui/controls';
 import { Skeleton } from '../components/ui/misc';
 import GpuDrivers from '../components/boost/GpuDrivers';
 import NetDiag from '../components/boost/NetDiag';
+import PortsList from '../components/boost/PortsList';
 
 /**
  * Performans (1.1.0, item 7): a pure information panel.
@@ -22,6 +23,8 @@ import NetDiag from '../components/boost/NetDiag';
  * measurement only: system, CPU, RAM, storage, network and GPU, read through `boost:panel` (one
  * round trip, five independent sources) plus the live `stats` tick the shell already keeps polling.
  * GpuDrivers and NetDiag stay because they only ever query: a driver version read and a ping.
+ * 1.3.0 adds the ports and connections viewer (src/main/ports.js) beside NetDiag; it only lists
+ * sockets, and ending a process goes through the same confirmed procs.kill gate as the task list.
  */
 export default function BoostPage() {
   const t = useT();
@@ -202,8 +205,11 @@ export default function BoostPage() {
       </InfoCard>
 
       <div className="grid items-start gap-4 xl:grid-cols-2">
-        <GpuDrivers />
-        <NetDiag />
+        <div className="grid content-start gap-4">
+          <NetDiag />
+          <GpuDrivers />
+        </div>
+        <PortsList />
       </div>
 
       <p className="text-[11.5px] leading-4 text-muted-foreground/80" data-info-footnote>

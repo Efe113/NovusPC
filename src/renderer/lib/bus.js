@@ -20,5 +20,26 @@ export const EVENTS = {
   addLink: 'novus:add-link',
   editLink: 'novus:edit-link',
   palette: 'novus:palette',
+  /* Klavye kısayolları penceresi (1.3.0): F1 ve palet girişi aynı olayı açar. */
+  shortcuts: 'novus:shortcuts',
   refreshAll: 'novus:refresh-all',
+  /* Göz atma geçmişi paneli (1.3.0): menü hızlandırıcısı tarayıcı sayfasına bunu yollar. */
+  history: 'novus:history',
 };
+
+/*
+ * Menü kaynaklı geçmiş isteği (1.3.0): menü hızlandırıcısı sayfa daha bağlanmadan önce
+ * tetiklenirse olay kaçar; bayrak, sayfa bağlanınca isteği bir kez tüketmesini sağlar.
+ */
+let pendingHistory = false;
+
+export function requestHistoryOpen() {
+  pendingHistory = true;
+  emit(EVENTS.history);
+}
+
+export function takeHistoryRequest() {
+  const pending = pendingHistory;
+  pendingHistory = false;
+  return pending;
+}

@@ -22,6 +22,9 @@
  * unstyled, checked before the tables so an allowed site never reaches the regex lane or the tally.
  * Blocked requests are also reported to a per-tab counter hook (`setTabCounter`) so the strip can
  * count what each tab lost.
+ *
+ * 1.3.0 adds `refreshLists`: an explicit button re-reads the operator's imported list files from
+ * disk and recompiles — still nothing is fetched. A file that disappeared is reported, not dropped.
  */
 
 const fs = require('node:fs');
@@ -40,6 +43,8 @@ let flushTimer = null;
 let dirty = false;
 /** Site allowlist compiled to a Set, rebuilt with the tables (1.2.0). */
 let allowSet = new Set();
+/** İçe aktarılan listelerin son derlemedeki hâli (1.3.0): dosya → {ok, bytes, lines, stamp}. */
+let listMeta = new Map();
 /** Per-tab hit callback registered by src/main/tabs.js (1.2.0); null when nobody listens. */
 let tabCounter = null;
 
@@ -281,11 +286,21 @@ function reload() {
     builtin = '';
   }
   texts.push(builtin);
+  const meta = new Map();
   for (const file of doc.lists ?? []) {
     try {
-      if (fs.existsSync(file)) texts.push(fs.readFileSync(file, 'utf8'));
-    } catch { /* an unreadable import is simply not in force */ }
+      const stat = fs.statSync(file);
+      if (!stat.isFile()) throw new Error('not a file');
+      const text = fs.readFileSync(file, 'utf8');
+      texts.push(text);
+      /* mtime + boyut, "yenile" düğmesinin dosyanın değişip değişmediğini söylemesine yeter. */
+      meta.set(file, { ok: true, bytes: Buffer.byteLength(text), lines: text.split(/\r?\n/).length, stamp: `${Math.round(stat.mtimeMs)}:${stat.size}` });
+    } catch {
+      /* an unreadable import is simply not in force; the row still says it is missing */
+      meta.set(file, { ok: false, bytes: 0, lines: 0, stamp: '' });
+    }
   }
+  listMeta = meta;
   texts.push((doc.custom ?? []).join('\n'));
   tables = compile(texts);
   allowSet = new Set((doc.allowlist ?? []).map(cleanHost).filter(Boolean));
@@ -486,6 +501,34 @@ function removeList(file) {
   return { ok: true, ...status() };
 }
 
+/**
+ * İçe aktarılan listeleri diskten yeniden okur ve tabloları derler (1.3.0). Kullanıcı kendi
+ * kopyasını güncelledikten sonra bu düğmeye basar; hiçbir şey indirilmez, dosyalar taşınmaz.
+ * Kaybolan dosya ayarlardan silinmez, satırıyla raporlanır — geçici olarak erişilemeyen bir disk
+ * listeyi sessizce unutturmasın.
+ */
+function refreshLists() {
+  const files = [...(settings().lists ?? [])];
+  const before = new Map(files.map((file) => [file, listMeta.get(file)?.stamp ?? '']));
+  reload();
+  const rows = files.map((file) => {
+    const now = listMeta.get(file) ?? { ok: false, bytes: 0, lines: 0, stamp: '' };
+    return {
+      file,
+      name: path.basename(file),
+      ok: now.ok,
+      changed: now.ok && before.get(file) !== now.stamp,
+      bytes: now.bytes,
+      lines: now.lines,
+    };
+  });
+  const missing = rows.filter((row) => !row.ok).length;
+  const changed = rows.filter((row) => row.changed).length;
+  /* `status()` first: its `total` is the blocked-request tally the settings card renders, and it
+     must not be clobbered by the list count. The list count has its own field (1.3.0). */
+  return { ...status(), ok: true, listTotal: rows.length, refreshed: rows.length - missing, changed, missing, lists: rows };
+}
+
 /** Exempt a site from every rule (1.2.0). Answers with the whole `status()` like every edit. */
 function allowHost(input) {
   const host = cleanHost(input);
@@ -554,6 +597,7 @@ module.exports = {
   removeRule,
   importList,
   removeList,
+  refreshLists,
   allowHost,
   unallowHost,
   allowedHost,

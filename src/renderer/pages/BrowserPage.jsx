@@ -7,11 +7,12 @@ import { cn } from '../lib/cn';
 import { useT } from '../lib/i18n';
 import { useOverlay, useOverlayCount } from '../lib/overlay';
 import { useFullscreen } from '../lib/fullscreen';
-import { fmtBytes, pct } from '../lib/format';
+import { fmtAgo, fmtBytes, localeTag, pct } from '../lib/format';
+import { EVENTS, listen, takeHistoryRequest } from '../lib/bus';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Badge } from '../components/ui/badge';
-import { Icon } from '../components/icons';
+import { Icon, SiteLogo } from '../components/icons';
 import { Select } from '../components/ui/select';
 import { EmptyState } from '../components/ui/misc';
 import { Slider, Tooltip } from '../components/ui/controls';
@@ -56,6 +57,26 @@ export default function BrowserPage() {
   const [downloads, setDownloads] = useState({ items: [], dir: '' });
   const [dlOpen, setDlOpen] = useState(false);
   const dlWrapRef = useRef(null);
+  /*
+   * Göz atma geçmişi (1.3.0): Ctrl+H ya da araç çubuğundaki saat düğmesi paneli açar. Panel
+   * indirmeler gibi DOM üstünde durur ve overlay sayacıyla gömülü sayfayı kenara alır; kayıtlar
+   * main'de tutulur, süzgeç `history:list` çağrısında uygulanır.
+   */
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyItems, setHistoryItems] = useState([]);
+  const [historyQuery, setHistoryQuery] = useState('');
+  const histWrapRef = useRef(null);
+  const histInputRef = useRef(null);
+  /*
+   * Çalışma alanları (1.3.0): adlandırılmış sekme kümeleri. Panel geçmiş gibi DOM üstünde durur ve
+   * overlay sayacıyla gömülü sayfayı kenara alır; kayıtlar main'de tutulur, "Kaydet" açık şeridi
+   * küme olarak saklar. Aç şeridi kümeyle değiştirir, Ekle sona katar.
+   */
+  const [wsOpen, setWsOpen] = useState(false);
+  const [wsItems, setWsItems] = useState([]);
+  const [wsName, setWsName] = useState('');
+  const wsWrapRef = useRef(null);
+  const wsInputRef = useRef(null);
   /*
    * Reklam engelleyici 2.0 (1.2.0): site başına izin listesi. Araç çubuğundaki kalkan, etkin sekmenin
    * alan adının izinli olup olmadığını gösterir; liste main'de tutulur ve her yanıtın içinde gelir.
@@ -109,6 +130,48 @@ export default function BrowserPage() {
     api.adblock.status().then((info) => {
       if (info?.allowlist) setAdblockInfo({ enabled: Boolean(info.enabled), allowlist: info.allowlist });
     }).catch(() => {});
+  }, []);
+
+  const readHistory = useCallback(async (query = '') => {
+    const res = await api.history.list(query).catch(() => null);
+    if (res?.items) setHistoryItems(res.items);
+  }, []);
+
+  const showHistory = useCallback(() => {
+    setHistoryOpen(true);
+    setHistoryQuery('');
+    readHistory('');
+    requestAnimationFrame(() => histInputRef.current?.focus());
+  }, [readHistory]);
+
+  const toggleHistory = useCallback(() => {
+    if (historyOpen) setHistoryOpen(false);
+    else showHistory();
+  }, [historyOpen, showHistory]);
+
+  const readWorkspaces = useCallback(async () => {
+    const res = await api.workspaces.list().catch(() => null);
+    if (res?.items) setWsItems(res.items);
+  }, []);
+
+  const showWorkspaces = useCallback(() => {
+    setWsOpen(true);
+    setWsName('');
+    readWorkspaces();
+    requestAnimationFrame(() => wsInputRef.current?.focus());
+  }, [readWorkspaces]);
+
+  const toggleWorkspaces = useCallback(() => {
+    if (wsOpen) setWsOpen(false);
+    else showWorkspaces();
+  }, [wsOpen, showWorkspaces]);
+
+  /* Ctrl+Shift+T (1.3.0): son kapanan sekmeyi geri açar; boş yığın bilgi, sınır hatası uyarı verir. */
+  const reopenClosed = useCallback(async () => {
+    const res = await api.tabs.reopenClosed().catch(() => null);
+    if (res?.empty) toast.info(res.error);
+    else if (res?.error) toast.error(res.error);
+    return res;
   }, []);
 
   useEffect(() => {
@@ -376,6 +439,68 @@ export default function BrowserPage() {
     else setFindResult({ current: 0, total: 0 });
   }, [snapshot.activeId, findOpen, findQuery, pushFind]);
 
+  const openHistoryRow = async (row) => {
+    setHistoryOpen(false);
+    typedRef.current = false;
+    const res = snapshot.activeId
+      ? await api.tabs.navigate(row.url).catch(() => null)
+      : await api.tabs.create(row.url, { activate: true }).catch(() => null);
+    if (res?.error) toast.error(res.error);
+    setTimeout(refresh, 150);
+  };
+
+  const removeHistoryRow = async (id) => {
+    setHistoryItems((prev) => prev.filter((row) => row.id !== id));
+    const res = await api.history.remove(id).catch(() => null);
+    if (res?.ok) toast.success(t('hist.removed'));
+  };
+
+  const clearHistoryRows = async () => {
+    const res = await api.history.clear().catch(() => null);
+    if (res?.ok) {
+      setHistoryItems([]);
+      toast.success(t('hist.cleared'));
+    }
+  };
+
+  const saveWorkspace = async () => {
+    const name = wsName.trim();
+    if (!name) {
+      toast.error(t('ws.errName'));
+      return;
+    }
+    const res = await api.workspaces.save(name).catch(() => null);
+    if (res?.error) {
+      toast.error(res.error);
+      return;
+    }
+    if (res?.items) setWsItems(res.items);
+    setWsName('');
+    toast.success(res?.updated ? t('ws.updated', { name }) : t('ws.saved', { name }));
+  };
+
+  /* Çalışma alanı uygula (1.3.0): `replace` şeridi kümeyle değiştirir (kapananlar Ctrl+Shift+T
+     yığınında kalır), `append` yer varsa sona ekler. Panel kapanır, şerit tazelenir. */
+  const applyWorkspace = async (id, mode) => {
+    const res = await api.workspaces.apply(id, mode).catch(() => null);
+    if (res?.error) {
+      toast.error(res.error);
+      return;
+    }
+    setWsOpen(false);
+    const msg = mode === 'append' ? t('ws.appended', { count: res?.added ?? 0 }) : t('ws.applied', { count: res?.added ?? 0 });
+    const skipped = Number(res?.skipped) || 0;
+    if (skipped > 0) toast.success(msg, { description: t('ws.skipped', { count: skipped }) });
+    else toast.success(msg);
+    setTimeout(refresh, 150);
+  };
+
+  const removeWorkspace = async (id) => {
+    const res = await api.workspaces.remove(id).catch(() => null);
+    if (res?.items) setWsItems(res.items);
+    if (res?.ok) toast.success(t('ws.removed'));
+  };
+
   /* Sayfadan çıkınca vurgu asılı kalmasın. */
   useEffect(() => () => {
     api.tabs.stopFind('clearSelection').catch(() => {});
@@ -472,9 +597,95 @@ export default function BrowserPage() {
   }, [dlOpen]);
   useOverlay(dlOpen, 'downloads');
 
+  /* Geçmiş paneli (1.3.0): dışarı tıklama ve Escape kapatır; açıkken overlay sayacı sayfayı kenara alır. */
+  useEffect(() => {
+    if (!historyOpen) return undefined;
+    const onPointer = (event) => {
+      if (histWrapRef.current && !histWrapRef.current.contains(event.target)) setHistoryOpen(false);
+    };
+    const onKey = (event) => { if (event.key === 'Escape') setHistoryOpen(false); };
+    window.addEventListener('pointerdown', onPointer);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onPointer);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [historyOpen]);
+  useOverlay(historyOpen, 'history');
+
+  /* Çalışma alanları paneli (1.3.0): geçmiş paneliyle aynı kalıp — dışarı tıklama ve Escape kapatır. */
+  useEffect(() => {
+    if (!wsOpen) return undefined;
+    const onPointer = (event) => {
+      if (wsWrapRef.current && !wsWrapRef.current.contains(event.target)) setWsOpen(false);
+    };
+    const onKey = (event) => { if (event.key === 'Escape') setWsOpen(false); };
+    window.addEventListener('pointerdown', onPointer);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onPointer);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [wsOpen]);
+  useOverlay(wsOpen, 'workspaces');
+
+  /*
+   * Geçmiş ve kapanan sekme (1.3.0): Ctrl+H paneli açar/kapatır, Ctrl+Shift+T son kapanan sekmeyi
+   * geri getirir. Uygulama menüsünün hızlandırıcıları `menu:history` / `menu:reopenTab` ile aynı
+   * yollara iner; sayfa daha bağlanmadan gelen geçmiş isteği `takeHistoryRequest` bayrağında bekler.
+   */
+  useEffect(() => {
+    const onKey = (event) => {
+      const mod = event.ctrlKey || event.metaKey;
+      if (!mod || event.altKey) return;
+      const key = String(event.key).toLowerCase();
+      if (key === 'h' && !event.shiftKey) {
+        event.preventDefault();
+        toggleHistory();
+      } else if (key === 't' && event.shiftKey) {
+        event.preventDefault();
+        reopenClosed();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    const offHistory = listen(EVENTS.history, () => {
+      takeHistoryRequest();
+      showHistory();
+    });
+    if (takeHistoryRequest()) showHistory();
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      offHistory?.();
+    };
+  }, [toggleHistory, reopenClosed, showHistory]);
+
   const dlItems = downloads.items ?? [];
   const dlLive = dlItems.filter((item) => item.state === 'progressing' || item.state === 'paused' || item.state === 'interrupted').length;
   const dlDone = dlItems.length - dlLive;
+
+  /* Geçmiş satırları güne göre gruplanır (1.3.0): bugün, dün, sonra tarih. */
+  const historyRows = historyItems ?? [];
+  const historyGroups = (() => {
+    const startOfDay = (ms) => {
+      const d = new Date(ms);
+      return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    };
+    const today = startOfDay(Date.now());
+    const yesterday = today - 86400000;
+    const groups = [];
+    for (const row of historyRows) {
+      const day = startOfDay(Number(row.at) || 0);
+      const label = day === today
+        ? t('hist.today')
+        : day === yesterday
+          ? t('hist.yesterday')
+          : new Date(day).toLocaleDateString(localeTag(), { day: 'numeric', month: 'long', year: 'numeric' });
+      const last = groups[groups.length - 1];
+      if (last && last.label === label) last.rows.push(row);
+      else groups.push({ label, rows: [row] });
+    }
+    return groups;
+  })();
 
   /** Every download command answers with the fresh list (or an error); one path keeps the panel in step. */
   const dlAction = async (method, value) => {
@@ -489,12 +700,13 @@ export default function BrowserPage() {
     event.stopPropagation();
     setMenu({
       x: Math.min(event.clientX, window.innerWidth - 230),
-      y: Math.min(event.clientY, window.innerHeight - 320),
+      y: Math.min(event.clientY, window.innerHeight - 376),
       id: tab.id,
       url: tab.url,
       detached: Boolean(tab.detached),
       pinned: Boolean(tab.pinned),
       muted: Boolean(tab.muted),
+      sleeping: Boolean(tab.sleeping),
     });
   };
 
@@ -556,6 +768,13 @@ export default function BrowserPage() {
       case 'unmute':
         await api.tabs.setMuted(target, false);
         break;
+      case 'sleep': {
+        /* Uyuyan sekmeler (1.3.0): arka plandaki sekmeyi elle uyut; tıklanınca yeniden yüklenir. */
+        const res = await api.tabs.sleepTab(target);
+        if (res?.error) toast.error(res.error);
+        else toast.info(t('brw.sleptToast'));
+        break;
+      }
       case 'close':
         await api.tabs.close(target);
         break;
@@ -564,6 +783,14 @@ export default function BrowserPage() {
         for (const tab of tabs.filter((x) => x.id !== target && !x.pinned)) await api.tabs.close(tab.id);
         break;
       }
+      case 'reopen':
+        /* Ctrl+Shift+T (1.3.0): menüden de son kapanan sekmeye geri dönülür. */
+        await reopenClosed();
+        break;
+      case 'workspaces':
+        /* Çalışma alanları (1.3.0): menü kapanınca panel açılır. */
+        setTimeout(() => showWorkspaces(), 0);
+        break;
       default:
         break;
     }
@@ -585,6 +812,191 @@ export default function BrowserPage() {
     onPin: (id, pinned) => api.tabs.setPinned(id, pinned),
     onMute: (id, muted) => api.tabs.setMuted(id, muted),
   };
+
+  /* Geçmiş paneli (1.3.0): indirmeler paneliyle aynı kalıp — DOM üstünde popover, overlay sayacıyla
+     gömülü sayfa kenara alınır. Satır tıklanınca etkin sekmede açılır; × tek satırı, başlıktaki
+     düğme hepsini siler. */
+  const histPanel = historyOpen ? (
+    <div
+      data-history-panel
+      className="absolute right-0 top-[calc(100%+6px)] z-50 w-[400px] overflow-hidden rounded-xl bg-popover shadow-xl ring-1 ring-border/70"
+      onPointerDown={(event) => event.stopPropagation()}
+    >
+      <div className="flex items-center gap-2 border-b border-border/60 px-3 py-2">
+        <Icon name="history" size={14} className="text-muted-foreground" />
+        <span className="text-[13px] font-medium">{t('hist.title')}</span>
+        <Badge variant="muted" data-history-count>{t('hist.count', { count: historyRows.length })}</Badge>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="ml-auto h-7 px-2 text-[12px]"
+          onClick={clearHistoryRows}
+          disabled={!historyRows.length}
+          data-history-clear
+        >
+          {t('hist.clear')}
+        </Button>
+      </div>
+      <div className="border-b border-border/60 px-3 py-1.5">
+        <div className="flex items-center gap-1.5 rounded-md bg-muted/40 px-2 ring-1 ring-border/50">
+          <Icon name="search" size={13} className="shrink-0 text-muted-foreground" />
+          <input
+            ref={histInputRef}
+            value={historyQuery}
+            onChange={(event) => {
+              const next = event.target.value;
+              setHistoryQuery(next);
+              readHistory(next);
+            }}
+            placeholder={t('hist.searchPlaceholder')}
+            aria-label={t('hist.searchPlaceholder')}
+            className="h-7 w-full bg-transparent text-[12.5px] outline-none placeholder:text-muted-foreground/70"
+            data-history-input
+          />
+        </div>
+      </div>
+      {historyRows.length ? (
+        <div className="max-h-[360px] overflow-y-auto p-1.5">
+          {historyGroups.map((group) => (
+            <div key={group.label}>
+              <div className="px-2 pb-1 pt-1.5 text-[10.5px] font-medium uppercase tracking-wide text-muted-foreground/80">{group.label}</div>
+              {group.rows.map((row) => (
+                <div
+                  key={row.id}
+                  data-history-row
+                  data-history-id={row.id}
+                  className="group flex items-center gap-1 rounded-lg px-1 hover:bg-accent/40"
+                >
+                  <button
+                    type="button"
+                    onClick={() => openHistoryRow(row)}
+                    className="flex min-w-0 flex-1 items-center gap-2 px-1 py-1.5 text-left"
+                    title={row.url}
+                    data-history-open
+                  >
+                    <SiteLogo url={row.url} title={row.title || row.url} size={14} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[12.5px] text-foreground">{row.title || row.url}</span>
+                      <span className="block truncate text-[11px] text-muted-foreground">{row.url}</span>
+                    </span>
+                    <span className="shrink-0 text-[10.5px] tabular-nums text-muted-foreground">
+                      {new Date(row.at).toLocaleTimeString(localeTag(), { hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                  </button>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    className="size-6 shrink-0 rounded-md opacity-0 group-hover:opacity-100"
+                    onClick={() => removeHistoryRow(row.id)}
+                    aria-label={t('hist.removeAria')}
+                    title={t('hist.removeAria')}
+                    data-history-remove
+                  >
+                    <Icon name="close" size={12} />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="px-4 py-6 text-center" data-history-empty>
+          <Icon name="history" size={20} className="mx-auto mb-2 text-muted-foreground/70" />
+          <div className="text-[13px] text-foreground">{historyQuery.trim() ? t('hist.noMatch') : t('hist.empty')}</div>
+          {!historyQuery.trim() ? <div className="mt-1 text-[11.5px] text-muted-foreground">{t('hist.emptyHint')}</div> : null}
+        </div>
+      )}
+    </div>
+  ) : null;
+
+  /* Çalışma alanları paneli (1.3.0): üstte kaydetme alanı, altta kayıtlı kümeler. "Aç" şeridi
+     değiştirir, "Ekle" sona katar; çöp kutusu kümeyi siler. */
+  const wsPanel = wsOpen ? (
+    <div
+      data-workspaces-panel
+      className="absolute right-0 top-[calc(100%+6px)] z-50 w-[380px] overflow-hidden rounded-xl bg-popover shadow-xl ring-1 ring-border/70"
+      onPointerDown={(event) => event.stopPropagation()}
+    >
+      <div className="flex items-center gap-2 border-b border-border/60 px-3 py-2">
+        <Icon name="layers" size={14} className="text-muted-foreground" />
+        <span className="text-[13px] font-medium">{t('ws.title')}</span>
+        <Badge variant="muted" data-workspaces-count>{t('ws.count', { count: wsItems.length })}</Badge>
+      </div>
+      <div className="border-b border-border/60 px-3 py-2">
+        <div className="flex items-center gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md bg-muted/40 px-2 ring-1 ring-border/50">
+            <Icon name="layers" size={13} className="shrink-0 text-muted-foreground" />
+            <input
+              ref={wsInputRef}
+              value={wsName}
+              onChange={(event) => setWsName(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  saveWorkspace();
+                }
+              }}
+              maxLength={80}
+              placeholder={t('ws.namePlaceholder')}
+              aria-label={t('ws.namePlaceholder')}
+              className="h-7 w-full bg-transparent text-[12.5px] outline-none placeholder:text-muted-foreground/70"
+              data-workspaces-input
+            />
+          </div>
+          <Button size="sm" variant="brand" className="h-7 shrink-0 px-2.5 text-[12px]" onClick={saveWorkspace} disabled={!wsName.trim()} data-workspaces-save>
+            {t('ws.save')}
+          </Button>
+        </div>
+        <div className="mt-1.5 text-[11px] text-muted-foreground">{t('ws.saveHint', { count: tabs.length })}</div>
+      </div>
+      {wsItems.length ? (
+        <div className="max-h-[300px] overflow-y-auto p-1.5">
+          {wsItems.map((ws) => (
+            <div
+              key={ws.id}
+              data-workspace-row
+              data-workspace-id={ws.id}
+              className="group rounded-lg px-2 py-1.5 hover:bg-accent/40"
+            >
+              <div className="flex items-center gap-2">
+                <Icon name="layers" size={14} className="shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium" title={ws.name}>{ws.name}</span>
+                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground" data-workspace-tabs>{t('ws.tabs', { count: ws.tabs?.length ?? 0 })}</span>
+              </div>
+              <div className="mt-1 flex items-center gap-1 pl-6">
+                <span className="text-[11px] text-muted-foreground">{fmtAgo(ws.at)}</span>
+                <span className="ml-auto flex items-center gap-0.5">
+                  <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[11.5px]" onClick={() => applyWorkspace(ws.id, 'replace')} title={t('ws.applyTip')} data-workspace-open>
+                    {t('ws.apply')}
+                  </Button>
+                  <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[11.5px]" onClick={() => applyWorkspace(ws.id, 'append')} title={t('ws.appendTip')} data-workspace-append>
+                    {t('ws.append')}
+                  </Button>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    className="size-6 shrink-0 rounded-md"
+                    onClick={() => removeWorkspace(ws.id)}
+                    aria-label={t('ws.removeAria')}
+                    title={t('ws.removeAria')}
+                    data-workspace-remove
+                  >
+                    <Icon name="trash" size={12} />
+                  </Button>
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="px-4 py-6 text-center" data-workspaces-empty>
+          <Icon name="layers" size={20} className="mx-auto mb-2 text-muted-foreground/70" />
+          <div className="text-[13px] text-foreground">{t('ws.empty')}</div>
+          <div className="mt-1 text-[11.5px] text-muted-foreground">{t('ws.emptyHint')}</div>
+        </div>
+      )}
+    </div>
+  ) : null;
 
   const dlPanel = dlOpen ? (
     <div
@@ -909,6 +1321,36 @@ export default function BrowserPage() {
           ) : null}
         </div>
       ) : null}
+      {/* Göz atma geçmişi (1.3.0): Ctrl+H ile aynı panel; panel açıkken sayfa overlay sayacıyla kenara alınır. */}
+      <div className="relative shrink-0" ref={histWrapRef}>
+        <Tooltip content={t('hist.toggleAria')}>
+          <Button
+            size="icon-sm"
+            variant={historyOpen ? 'brand' : 'ghost'}
+            onClick={toggleHistory}
+            aria-label={t('hist.toggleAria')}
+            data-history-toggle
+          >
+            <Icon name="history" size={15} />
+          </Button>
+        </Tooltip>
+        {histPanel}
+      </div>
+      {/* Çalışma alanları (1.3.0): kayıtlı sekme kümeleri; panel açıkken sayfa overlay sayacıyla kenara alınır. */}
+      <div className="relative shrink-0" ref={wsWrapRef}>
+        <Tooltip content={t('ws.toggleAria')}>
+          <Button
+            size="icon-sm"
+            variant={wsOpen ? 'brand' : 'ghost'}
+            onClick={toggleWorkspaces}
+            aria-label={t('ws.toggleAria')}
+            data-workspaces-toggle
+          >
+            <Icon name="layers" size={15} />
+          </Button>
+        </Tooltip>
+        {wsPanel}
+      </div>
       {/* İndirme yöneticisi (1.2.0): badge + panel; panel açıkken sayfa overlay sayacıyla kenara alınır. */}
       <div className="relative shrink-0" ref={dlWrapRef}>
         <Tooltip content={t('dl.toggleAria')}>
@@ -1034,6 +1476,7 @@ export default function BrowserPage() {
   const menuTab = menu ? tabs.find((tab) => tab.id === menu.id) : null;
   const menuPinned = Boolean(menuTab?.pinned ?? menu?.pinned);
   const menuMuted = Boolean(menuTab?.muted ?? menu?.muted);
+  const menuSleeping = Boolean(menuTab?.sleeping ?? menu?.sleeping);
   const menuItems = [
     { id: 'activate', label: detachedTarget ? t('brw.menuFocusDetached') : t('brw.menuActivate'), icon: 'window' },
     { id: 'duplicate', label: t('brw.menuDuplicate'), icon: 'copy' },
@@ -1049,9 +1492,13 @@ export default function BrowserPage() {
     menuMuted
       ? { id: 'unmute', label: t('tab.unmute'), icon: 'volume-x' }
       : { id: 'mute', label: t('tab.mute'), icon: 'volume' },
+    /* Uyuyan sekmeler (1.3.0): arka plandaki sekme elle uyutulur; etkin ve ayrı penceredeki sekme muaf. */
+    ...(menuSleeping || menu?.id === snapshot.activeId || detachedTarget ? [] : [{ id: 'sleep', label: t('brw.menuSleep'), icon: 'moon' }]),
     { id: 'sep', label: '', icon: '' },
     ...(menuPinned ? [] : [{ id: 'close', label: t('brw.menuClose'), icon: 'close' }]),
     { id: 'close-others', label: t('brw.menuCloseOthers'), icon: 'minimize' },
+    { id: 'reopen', label: t('brw.menuReopenClosed'), icon: 'rotate-ccw' },
+    { id: 'workspaces', label: t('brw.menuWorkspaces'), icon: 'layers' },
   ];
   const menuLayer = menu ? (
     <div

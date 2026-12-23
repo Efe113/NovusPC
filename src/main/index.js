@@ -181,6 +181,9 @@ function buildMenu() {
       submenu: [
         { label: lang.t('menu.newTab'), accelerator: 'CmdOrCtrl+T', click: () => send('menu:newTab') },
         { label: lang.t('menu.closeTab'), accelerator: 'CmdOrCtrl+W', click: () => send('menu:closeTab') },
+        /* 1.3.0: göz atma geçmişi ve kapanan sekmeyi geri açma. */
+        { label: lang.t('menu.reopenTab'), accelerator: 'CmdOrCtrl+Shift+T', click: () => send('menu:reopenTab') },
+        { label: lang.t('menu.history'), accelerator: 'CmdOrCtrl+H', click: () => send('menu:history') },
         { label: lang.t('menu.reloadTab'), accelerator: 'F5', click: () => send('menu:reload') },
         { type: 'separator' },
         { label: lang.t('menu.palette'), accelerator: 'CmdOrCtrl+K', click: () => send('menu:palette') },
@@ -188,6 +191,8 @@ function buildMenu() {
         // `CmdOrCtrl+Shift+D` is also handled in AppShell, so it keeps working while an
         // embedded tab has the focus and the native accelerator would not reach us.
         { label: lang.t('menu.detachTab'), accelerator: 'CmdOrCtrl+Shift+D', click: () => send('menu:toggleDetach') },
+        /* 1.3.0: F1 kısayol penceresi; gömülü sekme odaktayken de menü hızlandırıcısı yakalar. */
+        { label: lang.t('menu.shortcuts'), accelerator: 'F1', click: () => send('menu:shortcuts') },
         { type: 'separator' },
         { role: 'reload', label: lang.t('menu.reloadUi') },
         { role: 'toggleDevTools', label: lang.t('menu.devTools') },
@@ -520,6 +525,41 @@ async function captureShot() {
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
     }
+    if (SHOT_UI === 'shortcuts') {
+      // 1.3.0: F1 penceresi gerçek menü kanalıyla açılır (palet çekimiyle aynı yol).
+      win.webContents.send('menu:invoke', { channel: 'menu:shortcuts' });
+      for (let i = 0; i < 20; i += 1) {
+        const shown = await win.webContents.executeJavaScript('Boolean(document.querySelector("[data-shortcuts-dialog]"))', true).catch(() => false);
+        if (shown) break;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    if (SHOT_UI === 'setsearch') {
+      // 1.3.0: Ayarlar aramasına yazılır; "adblock" iki dilde de aynı kelime, sayaç 1/14 olur.
+      await win.webContents.executeJavaScript(`(() => {
+        const box = document.querySelector('[data-settings-search]');
+        if (!box) return false;
+        box.focus();
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(box, 'adblock');
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    }
+    if (SHOT_UI === 'installed' || SHOT_UI === 'ports') {
+      /* 1.3.0: kayıt defteri ve soket taramaları kartı geç doldurur; satırlar gelene kadar bekle,
+         sonra kartı görünür alana kaydır — geç gelen içerik kaydırmayı sıfırabilir. */
+      const rowSel = SHOT_UI === 'installed' ? '[data-installed-row]' : '[data-ports-row]';
+      const cardSel = SHOT_UI === 'installed' ? '[data-installed-list]' : '[data-ports-card]';
+      for (let i = 0; i < 50; i += 1) {
+        const ready = await win.webContents.executeJavaScript(`document.querySelectorAll("${rowSel}").length > 0`, true).catch(() => false);
+        if (ready) break;
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+      await revealCard(cardSel);
+    }
     if (SHOT_UI === 'junkdialog' || SHOT_UI === 'uacdialog') {
       // Open the cleaner's confirmation dialog with the real click path, then tick the
       // "anladım" box so the shot shows the armed state. Nothing is deleted: the run
@@ -839,8 +879,9 @@ app.whenReady().then(async () => {
   detectBrowsers().catch(() => {});
 
   if (SELFTEST) {
-    // Never let a hung test keep the process alive (0.6.0 adds disk/GPU/schedule scans).
-    setTimeout(() => app.exit(2), 300000).unref();
+    // Never let a hung test keep the process alive (0.6.0 adds disk/GPU/schedule scans;
+    // 1.3.0 adds registry/port scans and eight UI probes, so the cap moved to 10 minutes).
+    setTimeout(() => app.exit(2), 600000).unref();
   }
 
   app.on('activate', () => {

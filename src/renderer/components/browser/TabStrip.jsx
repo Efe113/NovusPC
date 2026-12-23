@@ -159,6 +159,31 @@ function DetachedMark({ compact = false }) {
   );
 }
 
+/** Uyuyan sekme işareti (1.3.0): arka planda boşta kalan sekme belleğini bırakmıştır; tıklanınca yeniden yüklenir. */
+function SleepChip({ compact = false }) {
+  if (compact) {
+    return (
+      <span
+        data-tab-sleeping-mark="1"
+        title={tNow('tab.sleepingTip')}
+        className="absolute -bottom-0.5 -left-0.5 z-10 grid size-3.5 place-items-center rounded-full bg-card text-muted-foreground ring-1 ring-border/70"
+      >
+        <Icon name="moon" size={8} />
+      </span>
+    );
+  }
+  return (
+    <span
+      data-tab-sleeping-mark="1"
+      title={tNow('tab.sleepingTip')}
+      className="flex shrink-0 items-center gap-1 rounded-full bg-muted/60 px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground ring-1 ring-border/60"
+    >
+      <Icon name="moon" size={9} />
+      {tNow('tab.sleeping')}
+    </span>
+  );
+}
+
 /** Middle mouse button closes the tab (browser convention); a pinned tab ignores it (1.2.0). */
 function auxClose(onClose, tab) {
   const id = tab.id;
@@ -249,6 +274,7 @@ function tabMarks(tab, activeId) {
   return {
     'data-tab-pinned': tab.pinned ? '1' : undefined,
     'data-tab-muted': tab.muted ? '1' : undefined,
+    'data-tab-sleeping': tab.sleeping ? '1' : undefined,
     'data-tab-active': tab.id === activeId ? '1' : undefined,
   };
 }
@@ -324,7 +350,7 @@ export function TabStrip({ layout, tabs, activeId, onSelect, onClose, onNew, onM
       <div className="flex items-center gap-1.5">
         <div className="scrollbar-none flex items-center gap-1 overflow-x-auto rounded-lg bg-card/50 p-1 ring-1 ring-border/60">
           {tabs.map((tab) => (
-            <Tooltip key={tab.id} content={`${TabTitle(tab)} · ${tab.url}`}>
+            <Tooltip key={tab.id} content={`${TabTitle(tab)}${tab.sleeping ? ` · ${tNow('tab.sleeping')}` : ''} · ${tab.url}`}>
               <button
                 type="button"
                 data-tab-id={tab.id}
@@ -352,6 +378,7 @@ export function TabStrip({ layout, tabs, activeId, onSelect, onClose, onNew, onM
                     <Icon name="volume-x" size={8} />
                   </span>
                 ) : null}
+                {tab.sleeping ? <SleepChip compact /> : null}
                 {tab.id === activeId ? (
                   <motion.span layoutId="tab-active" className="absolute inset-0 rounded-md bg-accent ring-1 ring-border/80" />
                 ) : null}
@@ -416,6 +443,7 @@ export function TabStrip({ layout, tabs, activeId, onSelect, onClose, onNew, onM
           >
             <TabIcon tab={tab} />
             <span className="max-w-[180px] truncate">{TabTitle(tab)}</span>
+            {tab.sleeping ? <SleepChip /> : null}
             {tab.detached ? <DetachedMark /> : null}
             <MuteButton tab={tab} onMute={onMute} />
             {tab.pinned
@@ -481,6 +509,7 @@ export function TabRail({ tabs, activeId, onSelect, onClose, onNew, onMove, onCo
               <span className="block truncate">{TabTitle(tab)}</span>
               <span className="mt-0.5 block truncate text-[11px] opacity-60">{tab.url}</span>
             </span>
+            {tab.sleeping ? <SleepChip compact /> : null}
             {tab.detached ? <DetachedMark /> : null}
             <MuteButton tab={tab} onMute={onMute} className="mt-0.5" />
             {tab.pinned
@@ -602,6 +631,7 @@ export function TabSwitcher({ tabs, activeId, onSelect, onClose, onNew, onCycle,
                     <span className="block truncate text-[11px] opacity-60">{tab.url}</span>
                   </span>
                 </button>
+                {tab.sleeping ? <SleepChip /> : null}
                 {tab.detached ? <DetachedMark /> : null}
                 <MuteButton tab={tab} onMute={onMute} />
                 {tab.pinned

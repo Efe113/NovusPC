@@ -18,6 +18,8 @@ import { EngineLogo, Icon } from '../components/icons';
 import { BrowserLogo } from '../components/icons/brand';
 import { EmptyState, Kbd } from '../components/ui/misc';
 import { LayoutPreview, TAB_LAYOUTS, layoutName } from '../components/browser/TabStrip';
+import { shortcutGroups } from '../lib/shortcuts';
+import { SETTINGS_CARDS } from '../lib/settings-search';
 
 /** Everything the user can persist: look, opening behaviour, engines, data. */
 export default function SettingsPage() {
@@ -40,6 +42,22 @@ export default function SettingsPage() {
   const theme = settings.theme === 'light' ? 'light' : 'dark';
   const categories = data?.categories ?? [];
 
+  /* 1.3.0: settings search. Every card's haystack is rebuilt when the language changes and matched
+     against the typed text; non-matching cards are only hidden, never unmounted, so half-typed
+     rules and open dialogs survive a search. */
+  const [query, setQuery] = useState('');
+  const q = query.trim().toLocaleLowerCase(localeTag());
+  const haystack = useMemo(() => {
+    const map = new Map();
+    for (const card of SETTINGS_CARDS) {
+      const text = [...card.keys.map((key) => tNow(key) ?? ''), ...card.words].join(' ');
+      map.set(card.id, text.toLocaleLowerCase(localeTag()));
+    }
+    return map;
+  }, [settings.lang]);
+  const match = (id) => !q || (haystack.get(id) ?? '').includes(q);
+  const shown = SETTINGS_CARDS.filter((card) => match(card.id)).length;
+
   const browserOptions = useMemo(
     () => [
       { value: 'default', label: tNow('set.defaultWindows') },
@@ -50,8 +68,45 @@ export default function SettingsPage() {
 
   return (
     <div className="grid gap-4">
+      <div className="sticky top-0 z-20 -mx-1 rounded-xl bg-background/85 px-1 py-2 backdrop-blur" data-settings-bar>
+        <div className="relative">
+          <span className="pointer-events-none absolute inset-y-0 left-3 grid place-items-center text-muted-foreground">
+            <Icon name="search" size={15} />
+          </span>
+          <input
+            type="text"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.stopPropagation();
+                setQuery('');
+              }
+            }}
+            placeholder={t('set.searchPlaceholder')}
+            aria-label={t('set.searchAria')}
+            data-settings-search
+            className={cn(INPUT_CLASS, 'h-10 pr-28 pl-9')}
+          />
+          <div className="absolute inset-y-0 right-2 flex items-center gap-1.5">
+            {query ? (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label={t('set.searchClear')}
+                data-settings-search-clear
+                className="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+              >
+                <Icon name="circle-x" size={14} />
+              </button>
+            ) : null}
+            <Badge variant="muted" data-settings-search-count>{t('set.searchCount', { shown, total: SETTINGS_CARDS.length })}</Badge>
+          </div>
+        </div>
+      </div>
+
       <div className="grid gap-4 xl:grid-cols-2">
-        <Card>
+        <Card data-settings-card="view" data-settings-hidden={match('view') ? '0' : '1'} style={match('view') ? undefined : { display: 'none' }} className={cn(!match('open') && 'xl:col-span-2')}>
           <CardHeader>
             <span className="grid size-8 place-items-center rounded-lg bg-muted/50 ring-1 ring-border/60">
               <Icon name="palette" size={15} />
@@ -117,7 +172,7 @@ export default function SettingsPage() {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card data-settings-card="open" data-settings-hidden={match('open') ? '0' : '1'} style={match('open') ? undefined : { display: 'none' }} className={cn(!match('view') && 'xl:col-span-2')}>
           <CardHeader>
             <span className="grid size-8 place-items-center rounded-lg bg-muted/50 ring-1 ring-border/60">
               <Icon name="external" size={15} />
@@ -186,27 +241,57 @@ export default function SettingsPage() {
         </Card>
       </div>
 
-      <TabLayoutCard value={settings.tabLayout ?? 'pills'} onPick={(value) => save({ tabLayout: value }, t('shell.tabLayout', { name: layoutName(value) }))} />
+      <SettingsSection id="layout" show={match('layout')}>
+        <TabLayoutCard value={settings.tabLayout ?? 'pills'} onPick={(value) => save({ tabLayout: value }, t('shell.tabLayout', { name: layoutName(value) }))} />
+      </SettingsSection>
 
-      <DesignStudioCard />
+      <SettingsSection id="design" show={match('design')}>
+        <DesignStudioCard />
+      </SettingsSection>
 
-      <AdBlockCard />
+      <SettingsSection id="adblock" show={match('adblock')}>
+        <AdBlockCard />
+      </SettingsSection>
 
-      <AudioCard />
+      <SettingsSection id="audio" show={match('audio')}>
+        <AudioCard />
+      </SettingsSection>
 
-      <ShortcutsCard />
+      <SettingsSection id="shortcuts" show={match('shortcuts')}>
+        <ShortcutsCard />
+      </SettingsSection>
 
-      <TrayCard />
+      <SettingsSection id="tray" show={match('tray')}>
+        <TrayCard />
+      </SettingsSection>
 
-      <SessionCard />
+      <SettingsSection id="session" show={match('session')}>
+        <SessionCard />
+      </SettingsSection>
 
-      <LanguageCard systemLocale={data?.systemLocale} />
+      <SettingsSection id="sleep" show={match('sleep')}>
+        <SleepCard />
+      </SettingsSection>
 
-      <EngineTable categories={categories} onSaved={refreshData} />
+      <SettingsSection id="language" show={match('language')}>
+        <LanguageCard systemLocale={data?.systemLocale} />
+      </SettingsSection>
 
-      <BackupCard onRefresh={refreshData} />
+      <SettingsSection id="engines" show={match('engines')}>
+        <EngineTable categories={categories} onSaved={refreshData} />
+      </SettingsSection>
 
-      <Card>
+      <SettingsSection id="backup" show={match('backup')}>
+        <BackupCard onRefresh={refreshData} />
+      </SettingsSection>
+
+      {shown === 0 ? (
+        <div data-settings-empty>
+          <EmptyState icon="search-x" title={t('set.searchEmpty', { query: query.trim() })} hint={t('set.searchEmptyHint')} />
+        </div>
+      ) : null}
+
+      <Card data-settings-card="about" data-settings-hidden={match('about') ? '0' : '1'} style={match('about') ? undefined : { display: 'none' }}>
         <CardHeader>
           <span className="grid size-8 place-items-center rounded-lg bg-muted/50 ring-1 ring-border/60">
             <Icon name="info" size={15} />
@@ -240,6 +325,15 @@ export default function SettingsPage() {
           </div>
         </CardContent>
       </Card>
+    </div>
+  );
+}
+
+/** A filtered-out card keeps its state: hidden with an inline display, never unmounted. */
+function SettingsSection({ id, show, children }) {
+  return (
+    <div data-settings-card={id} data-settings-hidden={show ? '0' : '1'} className="grid min-w-0" style={show ? undefined : { display: 'none' }}>
+      {children}
     </div>
   );
 }
@@ -576,6 +670,9 @@ function DesignStudioCard() {
  *
  * The two counters are polled rather than pushed. A blocked pixel must never cost an IPC round trip
  * in main, so the tally is kept in memory there and read back a few seconds later here.
+ *
+ * 1.3.0: "refresh lists" re-reads the imported files from disk on demand; a file that vanished is
+ * flagged on its chip and named in the toast instead of being dropped from the settings.
  */
 function AdBlockCard() {
   const t = useT();
@@ -585,6 +682,7 @@ function AdBlockCard() {
   const [draft, setDraft] = useState('');
   const [probe, setProbe] = useState('');
   const [verdict, setVerdict] = useState('');
+  const [missing, setMissing] = useState([]);
 
   const readCounts = () => {
     api.adblock.status().then(setStatus).catch(() => {});
@@ -633,7 +731,30 @@ function AdBlockCard() {
 
   const importList = async () => {
     const res = await run(() => api.adblock.importList(), null);
-    if (res && !res.canceled) toast.success(t('set.adListDone', { name: shortName(res.file) }));
+    if (res && !res.canceled) {
+      toast.success(t('set.adListDone', { name: shortName(res.file) }));
+      setMissing((prev) => prev.filter((item) => item !== res.file));
+    }
+  };
+
+  /* 1.3.0: yalnızca içe aktarılan dosyalar diskten yeniden okunur; hiçbir şey indirilmez. */
+  const refreshLists = async () => {
+    const res = await run(() => api.adblock.refreshLists(), null);
+    if (!res) return;
+    const rows = res.lists ?? [];
+    setMissing(rows.filter((row) => !row.ok).map((row) => row.file));
+    if (res.missing) {
+      toast.warning(t('set.adRefreshMissing', { names: rows.filter((row) => !row.ok).map((row) => row.name).join(', ') }));
+    } else if (res.changed) {
+      toast.success(t('set.adRefreshChanged', { count: res.changed }));
+    } else {
+      toast.success(t('set.adRefreshSame', { count: res.refreshed }));
+    }
+  };
+
+  const removeList = async (file) => {
+    const res = await run(() => api.adblock.removeList(file), t('set.adListRemoved'));
+    if (res) setMissing((prev) => prev.filter((item) => item !== file));
   };
 
   const testUrl = async () => {
@@ -754,15 +875,35 @@ function AdBlockCard() {
               {t('set.adImport')}
             </Button>
             {lists.length ? (
-              lists.map((file) => (
-                <span key={file} className="flex items-center gap-1.5 rounded-md bg-muted/30 py-1 pl-2 pr-1 text-[11.5px] ring-1 ring-border/50" title={file}>
-                  <Icon name="file-text" size={11} className="text-muted-foreground" />
-                  {shortName(file)}
-                  <button type="button" onClick={() => run(() => api.adblock.removeList(file), t('set.adListRemoved'))} className="grid size-4 place-items-center rounded text-muted-foreground transition-colors hover:text-foreground">
-                    <Icon name="close" size={11} />
-                  </button>
-                </span>
-              ))
+              <Tooltip content={t('set.adRefreshTip')}>
+                <Button size="sm" variant="surface" onClick={refreshLists} data-adblock-refresh>
+                  <Icon name="refresh" size={14} />
+                  {t('set.adRefresh')}
+                </Button>
+              </Tooltip>
+            ) : null}
+            {lists.length ? (
+              lists.map((file) => {
+                const gone = missing.includes(file);
+                return (
+                  <span
+                    key={file}
+                    data-adblock-list={shortName(file)}
+                    data-adblock-list-missing={gone ? '1' : '0'}
+                    className={cn(
+                      'flex items-center gap-1.5 rounded-md py-1 pl-2 pr-1 text-[11.5px] ring-1',
+                      gone ? 'bg-warning/10 ring-warning/40' : 'bg-muted/30 ring-border/50',
+                    )}
+                    title={gone ? `${file} · ${t('set.adListMissing')}` : file}
+                  >
+                    <Icon name={gone ? 'circle-alert' : 'file-text'} size={11} className={gone ? 'text-warning' : 'text-muted-foreground'} />
+                    {shortName(file)}
+                    <button type="button" onClick={() => removeList(file)} className="grid size-4 place-items-center rounded text-muted-foreground transition-colors hover:text-foreground">
+                      <Icon name="close" size={11} />
+                    </button>
+                  </span>
+                );
+              })
             ) : (
               <span className="text-[11.5px] text-muted-foreground">{t('set.adNoList')}</span>
             )}
@@ -1222,6 +1363,65 @@ function SessionCard() {
   );
 }
 
+const SLEEP_CHOICES = [0, 15, 30, 60];
+
+/**
+ * Uyuyan sekmeler (1.3.0). `src/main/tabs.js` boşta kalan arka plan sekmelerini `sleepAfter` dakika
+ * sonra uyutur; sabit, ses çalan, indirme yapan ve etkin sekmeler muaf. Sekmeye dönünce sayfa
+ * yeniden yüklenir. Seçim anında kaydedilir, uyku zamanlayıcısı her turda ayarı yeniden okur.
+ */
+function SleepCard() {
+  const t = useT();
+  const { settings, setSettings } = useNovus();
+  const raw = Number(settings.sleepAfter);
+  const value = SLEEP_CHOICES.includes(raw) ? raw : 30;
+
+  return (
+    <Card data-sleep-card>
+      <CardHeader>
+        <span className="grid size-8 place-items-center rounded-lg bg-muted/50 ring-1 ring-border/60">
+          <Icon name="moon" size={15} />
+        </span>
+        <div className="min-w-0">
+          <CardTitle>{t('sleep.title')}</CardTitle>
+          <CardDescription>{t('sleep.desc')}</CardDescription>
+        </div>
+        <CardAction>
+          <Badge variant={value > 0 ? 'success' : 'muted'} data-sleep-state>
+            <Icon name="moon" size={12} />
+            {value > 0 ? t('sleep.on', { minutes: value }) : t('sleep.off')}
+          </Badge>
+        </CardAction>
+      </CardHeader>
+      <CardContent className="grid gap-2">
+        <div className="flex flex-wrap items-center gap-3 rounded-lg bg-muted/30 px-3 py-2.5 ring-1 ring-border/50">
+          <div className="min-w-0 flex-1 leading-tight">
+            <div className="text-[13px]">{t('sleep.row')}</div>
+            <div className="mt-0.5 text-[11.5px] text-muted-foreground">{t('sleep.rowHint')}</div>
+          </div>
+          <Select
+            ariaLabel={t('sleep.row')}
+            marker="sleep"
+            triggerIcon="moon"
+            value={String(value)}
+            className="w-44"
+            onChange={async (next) => {
+              const minutes = Number(next) || 0;
+              await setSettings({ sleepAfter: minutes });
+              toast.success(minutes ? t('sleep.saved', { minutes }) : t('sleep.savedOff'));
+            }}
+            options={SLEEP_CHOICES.map((minutes) => ({
+              value: String(minutes),
+              label: minutes ? t('sleep.minutes', { minutes }) : t('sleep.optOff'),
+              icon: minutes ? 'moon' : 'power',
+            }))}
+          />
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 /**
  * Arayüz dili (0.9.0). The choice is written to `settings.lang`; `settings:set` rebuilds the
  * native app menu and the tray menu in main, while `setLang` redraws every dictionary-driven
@@ -1551,40 +1751,8 @@ function TabLayoutCard({ value, onPick }) {
  */
 function ShortcutsCard() {
   const t = useT();
-  const groups = [
-    {
-      name: t('set.scGeneral'),
-      icon: 'command',
-      items: [
-        ['Ctrl K', t('set.scPalette')],
-        ['Alt 1 … 9', t('set.scPages')],
-        ['/', t('set.scFocus')],
-        ['Alt B', t('set.scSidebar')],
-        ['F5', t('set.scRefresh')],
-      ],
-    },
-    {
-      name: t('set.scBrowser'),
-      icon: 'tab',
-      items: [
-        ['Ctrl T', t('set.scNewTab')],
-        ['Ctrl W', t('set.scCloseTab')],
-        ['Ctrl Tab', t('set.scNextTab')],
-        ['Ctrl 1 … 9', t('set.scJumpTab')],
-        ['Alt Shift 1 … 5', t('set.scLayout')],
-        ['Ctrl Shift D', t('set.scDetach')],
-      ],
-    },
-    {
-      name: 'Link Hub',
-      icon: 'link',
-      items: [
-        ['V', t('set.scView')],
-        ['F', t('set.scFilter')],
-        [t('set.scDragKey'), t('set.scReorder')],
-      ],
-    },
-  ];
+  /* 1.3.0: the rows come from `lib/shortcuts`, the same list the F1 dialog draws. */
+  const groups = shortcutGroups(t);
 
   return (
     <Card>
@@ -1599,12 +1767,12 @@ function ShortcutsCard() {
       </CardHeader>
       <CardContent className="grid gap-4 md:grid-cols-3">
         {groups.map((group) => (
-          <div key={group.name} className="grid gap-1.5 rounded-xl bg-muted/25 p-3 ring-1 ring-border/50">
+          <div key={group.id} className="grid content-start gap-1.5 rounded-xl bg-muted/25 p-3 ring-1 ring-border/50">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
               <Icon name={group.icon} size={12} />
               {group.name}
             </div>
-            {group.items.map(([keys, label]) => (
+            {group.items.map(({ keys, label }) => (
               <div key={keys} className="flex items-baseline gap-2 text-[12.5px]" data-shortcut={keys}>
                 <Kbd className="shrink-0">{keys}</Kbd>
                 <span className="min-w-0 flex-1 truncate text-muted-foreground" title={label}>{label}</span>

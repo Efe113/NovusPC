@@ -42,6 +42,11 @@ const downloads = require('./downloads');
 const boost = require('./boost');
 const repair = require('./repair');
 const security = require('./security');
+const history = require('./history');
+const workspaces = require('./workspaces');
+const installed = require('./installed');
+const ports = require('./ports');
+const defender = require('./defender');
 const { savedWindowBounds, resolveAddress } = require('./tabs');
 const fsGeo = require('./window-fullscreen');
 const { queryTree, parseRegText } = require('./win/registry');
@@ -2790,7 +2795,9 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
   */
   await check('i18n: the interface carries no hardcoded copy', () => {
     const TR = /[ğüşöçıĞÜŞÖÇİ]/;
-    const SKIP = ['lib/nav.js', 'lib/i18n.js', 'lib/fuzzy.js', 'main.jsx'];
+    /* lib/settings-search.js (1.3.0) holds the settings search synonyms in both languages —
+       search data like the folding table, never painted on screen. */
+    const SKIP = ['lib/nav.js', 'lib/i18n.js', 'lib/fuzzy.js', 'main.jsx', 'lib/settings-search.js'];
     const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
       const full = path.join(dir, entry.name);
       return entry.isDirectory() ? walk(full) : [full];
@@ -3173,6 +3180,400 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
     }
   });
 
+  /*
+    1.3.0: göz atma geçmişi deposu. Kayıt yalnızca http(s) adreslerini alır, en yeni ziyaret tekrar
+    edilince yeni satır açmaz, `retitle` var olan satırı tamamlar, arama büyük/küçük harf duyarsız
+    süzer ve liste MAX_ENTRIES ile kırpılır. Hepsi store'a yazdığı için önceki satırlar saklanır.
+  */
+  await check('history store records, dedupes, retitles, searches and trims', async () => {
+    const saved = JSON.parse(JSON.stringify(store.get().history ?? []));
+    try {
+      history.clear();
+      assert.equal(history.record('javascript:alert(1)'), null, 'javascript: adresi kaydedildi');
+      assert.equal(history.record('about:blank'), null, 'about:blank kaydedildi');
+      assert.equal(history.record(''), null, 'boş adres kaydedildi');
+      assert.deepEqual(history.list(), { items: [], total: 0 }, 'temizlenen geçmiş boş değil');
+
+      const first = history.record('https://novus.invalid/a', '  İlk\tbaşlık  ');
+      assert.ok(first?.id?.startsWith('h-'), `kimlik üretilmedi: ${JSON.stringify(first)}`);
+      assert.equal(first.title, 'İlk başlık', 'başlık temizlenmedi');
+      const second = history.record('https://novus.invalid/b', 'İkinci');
+      assert.ok(second?.id && second.id !== first.id, 'ikinci kayıt ayrı kimlik almadı');
+      const secondAt = second.at;
+      const listed = history.list();
+      assert.equal(listed.total, 2, 'iki kayıt sayılmadı');
+      assert.deepEqual(listed.items.map((row) => row.url), ['https://novus.invalid/b', 'https://novus.invalid/a'], 'en yeni üstte değil');
+
+      await new Promise((resolve) => setTimeout(resolve, 6));
+      const repeat = history.record('https://novus.invalid/b', '');
+      assert.equal(repeat.id, second.id, 'aynı adres yeni satır açtı');
+      /* `record` mutates the stored row in place, so `second` and `repeat` are the same object:
+         compare against the timestamp captured before the revisit, not the live alias. */
+      assert.ok(repeat.at > secondAt, 'tekrar ziyaret zamanı ilerlemedi');
+      assert.equal(repeat.title, 'İkinci', 'boş başlık eski başlığı sildi');
+      assert.equal(history.list().total, 2, 'tekrar ziyaret satır sayısını büyüttü');
+
+      assert.equal(history.retitle('https://novus.invalid/a', 'Yeni Başlık'), true, 'başlık güncellenmedi');
+      assert.equal(history.retitle('https://novus.invalid/a', 'Yeni Başlık'), false, 'aynı başlık yeniden yazıldı');
+      assert.equal(history.retitle('https://novus.invalid/yok', 'X'), false, 'olmayan adres başlıklandı');
+      assert.equal(history.retitle('ftp://novus.invalid/a', 'X'), false, 'http dışı adres başlıklandı');
+
+      const byTitle = history.list('başlık');
+      assert.equal(byTitle.items.length, 1, 'başlık araması süzmedi');
+      assert.equal(byTitle.total, 2, 'arama toplamı daralttı');
+      const byUrl = history.list('NOVUS.INVALID/B');
+      assert.equal(byUrl.items.length, 1, 'adres araması süzmedi');
+      assert.equal(byUrl.items[0].url, 'https://novus.invalid/b', 'adres araması yanlış satırı getirdi');
+
+      const removed = history.remove(second.id);
+      assert.equal(removed.ok, true, 'kayıt silinmedi');
+      assert.equal(removed.total, 1, 'silme sonrası toplam yanlış');
+      assert.equal(history.remove('yok').ok, false, 'olmayan kayıt silindi sayıldı');
+
+      store.update((data) => {
+        data.history = Array.from({ length: history.MAX_ENTRIES }, (_, i) => ({
+          id: 'seed-' + i,
+          url: 'https://novus.invalid/seed/' + i,
+          title: '',
+          at: Date.now() - i,
+        }));
+      });
+      history.record('https://novus.invalid/son', 'Son');
+      const capped = history.list();
+      assert.equal(capped.total, history.MAX_ENTRIES, 'liste sınıra kırpılmadı');
+      assert.equal(capped.items[0].url, 'https://novus.invalid/son', 'yeni kayıt başa gelmedi');
+      assert.ok(!capped.items.some((row) => row.url === 'https://novus.invalid/seed/' + (history.MAX_ENTRIES - 1)), 'en eski kayıt düşmedi');
+      assert.deepEqual(history.clear(), { ok: true, items: [], total: 0 }, 'clear beklenen yanıtı vermedi');
+    } finally {
+      store.update((data) => { data.history = saved; });
+    }
+  });
+
+  /* 1.3.0: çalışma alanları. Ad boşlukları kırpılır, aynı ad (harf duyarsız) yeni satır açmaz,
+     açılamayan adresler düşer, 12 sekme ve 20 küme sınırı uygulanır. */
+  await check('workspaces validate names, update by name and cap tabs', () => {
+    const saved = JSON.parse(JSON.stringify(store.get().workspaces ?? []));
+    try {
+      store.update((data) => { data.workspaces = []; });
+      assert.equal(workspaces.save('   ', [{ url: 'https://novus.invalid/a' }]).error, lang.t('ws.errName'), 'boş ad kabul edildi');
+      assert.equal(workspaces.save('Boş', [{ url: 'javascript:alert(1)' }, { url: 'file:///C:/x' }]).error, lang.t('ws.errEmpty'), 'açılamayan sekmelerden küme kuruldu');
+      assert.deepEqual(workspaces.list(), { ok: true, items: [], total: 0 }, 'geçersiz kayıtlar liste bıraktı');
+
+      const many = Array.from({ length: workspaces.MAX_TABS + 3 }, (_, i) => ({
+        url: `https://novus.invalid/t/${i}`,
+        title: `Sekme ${i}`,
+        pinned: i === 0,
+      }));
+      const created = workspaces.save('  Set   Alfa ', [{ url: 'about:blank', title: 'Boş' }, ...many, { url: 'javascript:0' }]);
+      assert.equal(created.ok, true, `küme kaydedilemedi: ${JSON.stringify(created)}`);
+      assert.equal(created.updated, false, 'yeni küme güncelleme sayıldı');
+      assert.ok(created.item.id.startsWith('ws-'), `küme kimliği yanlış: ${created.item.id}`);
+      assert.equal(created.item.name, 'Set Alfa', 'ad boşlukları temizlenmedi');
+      assert.equal(created.item.tabs.length, workspaces.MAX_TABS, 'sekme sınırı uygulanmadı');
+      assert.equal(created.item.tabs[0].url, 'about:blank', 'about:blank sekmesi düştü');
+      assert.equal(created.item.tabs[1].url, 'https://novus.invalid/t/0', 'sıra korunmadı');
+      assert.equal(created.item.tabs[1].pinned, true, 'sabit işareti kayboldu');
+      assert.ok(created.item.tabs.every((tab) => /^(https?:\/\/|about:blank$)/i.test(tab.url)), 'açılamayan adres kümede kaldı');
+
+      const other = workspaces.save('Diğer', [{ url: 'https://novus.invalid/diger' }]);
+      assert.equal(other.ok, true, 'ikinci küme kaydedilemedi');
+      assert.equal(other.items.length, 2, 'iki küme sayılmadı');
+      assert.equal(other.items[0].name, 'Diğer', 'yeni küme başa gelmedi');
+
+      const updated = workspaces.save('set alfa', [{ url: 'https://novus.invalid/yeni', title: 'Yeni' }]);
+      assert.equal(updated.ok, true, 'güncelleme başarısız');
+      assert.equal(updated.updated, true, 'aynı ad yeni küme açtı');
+      assert.equal(updated.item.id, created.item.id, 'güncelleme kimliği değiştirdi');
+      assert.equal(updated.item.name, 'set alfa', 'güncelleme adı yazılmadı');
+      assert.equal(updated.items.length, 2, 'güncelleme satır sayısını büyüttü');
+      assert.equal(workspaces.get(created.item.id)?.name, 'set alfa', 'get güncel adı okumadı');
+      assert.equal(workspaces.get('yok'), null, 'olmayan küme döndü');
+
+      for (let i = updated.items.length; i < workspaces.MAX_WORKSPACES; i += 1) {
+        const filled = workspaces.save(`Küme ${i}`, [{ url: `https://novus.invalid/k/${i}` }]);
+        assert.equal(filled.ok, true, `doldurma kümesi kaydedilemedi: ${i}`);
+      }
+      assert.equal(workspaces.list().total, workspaces.MAX_WORKSPACES, 'küme sınırına ulaşılmadı');
+      assert.equal(workspaces.save('Fazla', [{ url: 'https://novus.invalid/fazla' }]).error, lang.t('ws.errLimit', { limit: workspaces.MAX_WORKSPACES }), 'küme sınırı aşıldı');
+      const renewed = workspaces.save('küme 5', [{ url: 'https://novus.invalid/k/5/yeni' }]);
+      assert.equal(renewed.updated, true, 'sınır doluyken aynı ad güncellenemedi');
+      assert.equal(renewed.items.length, workspaces.MAX_WORKSPACES, 'sınır doluyken satır sayısı değişti');
+
+      const removed = workspaces.remove(created.item.id);
+      assert.equal(removed.ok, true, 'küme silinmedi');
+      assert.equal(removed.total, workspaces.MAX_WORKSPACES - 1, 'silme sonrası toplam yanlış');
+      assert.equal(workspaces.remove('yok').ok, false, 'olmayan küme silindi sayıldı');
+      assert.equal(workspaces.list().total, workspaces.MAX_WORKSPACES - 1, 'liste silmeyi yansıtmadı');
+    } finally {
+      store.update((data) => { data.workspaces = saved; });
+    }
+  });
+
+  /* 1.3.0: kurulu uygulamalar. Saf dönüştürücüler burada sınanır: güncelleme/bileşen satırları
+     elenir, tarih/sayı alanları normalleşir, MSI /I komutu /x'e çevrilir. Kaldırma kapıları
+     kayıt defterine hiç dokunmadan boş kimlik ve onaysız istekte kapanır. */
+  await check('installed apps rows filter updates and components, msi command maps to uninstall', async () => {
+    const tree = new Map([
+      ['HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\NovusTest', {
+        DisplayName: 'Novus Test App',
+        DisplayVersion: ' 1.2.3 ',
+        Publisher: 'Novus Labs',
+        InstallDate: '20240115',
+        EstimatedSize: '2048',
+        UninstallString: 'MsiExec.exe /I{App}',
+      }],
+      ['HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Quiet', {
+        DisplayName: 'Sessiz App',
+        QuietUninstallString: 'MsiExec.exe /X{Quiet} /qn',
+      }],
+      ['HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Exe', {
+        DisplayName: 'Düz App',
+        UninstallString: 'C:\\Program Files\\Duz\\uninst.exe',
+        InstallDate: '20241399',
+        EstimatedSize: 512.4,
+      }],
+      ['HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Pinned', { DisplayName: 'Kaldırılamaz' }],
+      ['HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Comp', { DisplayName: 'Bileşen', SystemComponent: 1 }],
+      ['HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Nested', { DisplayName: 'Alt Kayıt', ParentKeyName: 'Üst' }],
+      ['HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Patch', { DisplayName: 'Yama', ReleaseType: 'Security Update' }],
+      ['HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Nameless', { Publisher: 'Kimse' }],
+    ]);
+    const { rows, refs } = installed.rowsFromTree(tree, 'user');
+    assert.deepEqual(rows.map((row) => row.name), ['Novus Test App', 'Sessiz App', 'Düz App', 'Kaldırılamaz'], 'satır süzgeci yanlış');
+    assert.equal(rows.length, 4, 'satır sayısı yanlış');
+    assert.equal(refs.length, 4, 'kaldırma başvuruları eksik');
+    assert.ok(rows.every((row) => row.scope === 'user' && row.id.startsWith('inst:')), 'kapsam ya da kimlik yanlış');
+    assert.equal(new Set(rows.map((row) => row.id)).size, 4, 'kimlikler çakıştı');
+    assert.equal(installed.rowsFromTree(tree).rows[0].scope, 'machine', 'varsayılan kapsam machine değil');
+    assert.deepEqual(installed.rowsFromTree(null), { rows: [], refs: [] }, 'boş ağaç satır üretti');
+    assert.deepEqual(installed.rowsFromTree({}), { rows: [], refs: [] }, 'entries işlevi olmayan ağaç satır üretti');
+
+    const byName = new Map(rows.map((row) => [row.name, row]));
+    const novus = byName.get('Novus Test App');
+    assert.equal(novus.version, '1.2.3', 'sürüm kırpılmadı');
+    assert.equal(novus.publisher, 'Novus Labs', 'yayıncı okunmadı');
+    assert.equal(novus.installDate, '2024-01-15', 'kurulum tarihi çevrilmedi');
+    assert.equal(novus.sizeKb, 2048, 'boyut okunmadı');
+    assert.equal(novus.kind, 'msi', 'MSI satırı msi değil');
+    assert.equal(novus.uninstallable, true, 'kaldırılabilir satır kapalı');
+    const exe = byName.get('Düz App');
+    assert.equal(exe.installDate, '', 'geçersiz tarih boş dönmedi');
+    assert.equal(exe.sizeKb, 512, 'boyut yuvarlanmadı');
+    assert.equal(exe.kind, 'exe', 'exe satırı exe değil');
+    assert.equal(exe.uninstallable, true, 'exe satırı kaldırılamaz sayıldı');
+    const pinned = byName.get('Kaldırılamaz');
+    assert.equal(pinned.kind, 'none', 'komutsuz satır none değil');
+    assert.equal(pinned.uninstallable, false, 'komutsuz satır kaldırılabilir sayıldı');
+    assert.equal(pinned.sizeKb, 0, 'boyutsuz satır sıfır değil');
+    const quiet = byName.get('Sessiz App');
+    assert.equal(quiet.kind, 'msi', 'sessiz MSI satırı msi değil');
+
+    assert.equal(installed.isoDate('20240115'), '2024-01-15', 'isoDate doğru tarihi çevirmedi');
+    assert.equal(installed.isoDate(' 20240115 '), '2024-01-15', 'isoDate boşluk kırpmadı');
+    assert.equal(installed.isoDate('20241301'), '', 'isoDate ay 13 kabul etti');
+    assert.equal(installed.isoDate('20240132'), '', 'isoDate gün 32 kabul etti');
+    assert.equal(installed.isoDate('2024-01-15'), '', 'isoDate tireli tarihi kabul etti');
+    assert.equal(installed.isoDate(null), '', 'isoDate null kabul etti');
+
+    const refById = new Map(refs.map((ref) => [ref.id, ref]));
+    const msiRef = refById.get(novus.id);
+    const quietRef = refById.get(quiet.id);
+    const exeRef = refById.get(exe.id);
+    assert.equal(msiRef.key, 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\NovusTest', 'başvuru kayıt anahtarını taşımıyor');
+    assert.equal(installed.uninstallCommand(msiRef), 'MsiExec.exe /x{App}', 'MSI /I → /x çevrilmedi');
+    assert.equal(installed.uninstallCommand(msiRef, true), 'MsiExec.exe /x{App}', 'sessiz tercih boş komutta düşmedi');
+    assert.equal(installed.uninstallCommand(quietRef), 'MsiExec.exe /X{Quiet} /qn', 'sessiz komut olduğu gibi kalmadı');
+    assert.equal(installed.uninstallCommand(quietRef, true), 'MsiExec.exe /X{Quiet} /qn', 'sessiz tercih /x komutunu değiştirdi');
+    assert.equal(installed.uninstallCommand(exeRef), 'C:\\Program Files\\Duz\\uninst.exe', 'exe komutu değiştirildi');
+    assert.equal(installed.uninstallCommand({ cmd: '', quiet: '' }), '', 'boş komut boş dönmedi');
+    assert.equal(installed.uninstallCommand(null), '', 'null başvuru boş dönmedi');
+
+    assert.equal((await installed.uninstall({ id: '', confirm: true })).error, lang.t('ins.missing'), 'boş kimlik kaldırma kapısından geçti');
+    assert.equal((await installed.uninstall({ id: msiRef.id, confirm: false })).error, lang.t('ins.confirmRequired'), 'onaysız kaldırma kapısı açık');
+  });
+
+  /* 1.3.0: bağlantı noktaları. Saf normalleştirici geçici TCP durumlarını eler, UDP'yi dinleyici
+     sayar, adres/port/pid alanlarını sınırlar ve dinlenenleri port sırasıyla başa alır. */
+  await check('port rows drop transient states, normalise udp and sort listeners first', () => {
+    const rows = ports.normalizeRows([
+      { proto: 'tcp', local: '127.0.0.1', port: 9222, remote: '127.0.0.1', rport: 55000, state: 'Established', pid: 4242, name: 'chrome.exe' },
+      { proto: 'tcp', local: '0.0.0.0', port: 135, remote: '0.0.0.0', rport: 0, state: 'Listen', pid: 900, name: 'svchost.exe' },
+      { proto: 'tcp', local: '10.0.0.5', port: 50000, remote: '10.0.0.6', rport: 443, state: 'TimeWait', pid: 111, name: 'app.exe' },
+      { proto: 'udp', local: '::', port: 5353, remote: '', rport: 0, state: 'Listen', pid: 3210, name: 'svchost.exe' },
+      { proto: 'tcp', local: '', port: 99999, state: 'listen', pid: -7, name: '' },
+      null,
+      'bozuk',
+    ]);
+    assert.equal(rows.length, 4, 'geçici durum ya da bozuk satır listede kaldı');
+    assert.deepEqual(rows.map((row) => `${row.state}:${row.port}`), ['listen:135', 'listen:5353', 'listen:65535', 'established:9222'], 'sıralama ya da süzgeç yanlış');
+
+    const est = rows.find((row) => row.state === 'established');
+    assert.equal(est.proto, 'tcp', 'kurulu bağlantı proto yanlış');
+    assert.equal(est.name, 'chrome', '.exe uzantısı addan düşmedi');
+    assert.equal(est.pid, 4242, 'kurulu bağlantı pid yanlış');
+    assert.equal(est.remote, '127.0.0.1', 'uzak adres düşmedi');
+    assert.equal(est.rport, 55000, 'uzak port düşmedi');
+    assert.equal(est.id, 'tcp:127.0.0.1:9222:127.0.0.1:55000:established:4242', 'kurulu bağlantı kimliği yanlış');
+
+    const listener = rows.find((row) => row.state === 'listen' && row.port === 135);
+    assert.equal(listener.remote, '', 'dinleyicide uzak adres kaldı');
+    assert.equal(listener.rport, 0, 'dinleyicide uzak port kaldı');
+    assert.equal(listener.name, 'svchost', 'dinleyici süreç adı yanlış');
+    assert.equal(listener.id, 'tcp:0.0.0.0:135:*:0:listen:900', 'dinleyici kimliği yanlış');
+
+    const udp = rows.find((row) => row.proto === 'udp');
+    assert.equal(udp.state, 'listen', 'UDP dinleyici sayılmadı');
+    assert.equal(udp.local, '::', 'UDP yerel adres kırpıldı');
+    assert.equal(udp.remote, '', 'UDP uzak adres taşıyor');
+    assert.equal(udp.rport, 0, 'UDP uzak port taşıyor');
+
+    const wild = rows.find((row) => row.port === 65535);
+    assert.equal(wild.local, '0.0.0.0', 'boş yerel adres varsayılana dönmedi');
+    assert.equal(wild.pid, 0, 'negatif pid sıfırlanmadı');
+    assert.equal(wild.name, '', 'boş süreç adı değişti');
+    assert.equal(wild.state, 'listen', 'küçük harfli listen tanınmadı');
+
+    const single = ports.normalizeRows({ proto: 'tcp', local: '127.0.0.1', port: 8080, state: 'listen', pid: 12, name: 'node.exe' });
+    assert.equal(single.length, 1, 'tek satır diziye sarılmadı');
+    assert.equal(single[0].name, 'node', 'tek satırda süreç adı yanlış');
+    assert.equal(single[0].id, 'tcp:127.0.0.1:8080:*:0:listen:12', 'tek satır kimliği yanlış');
+    assert.deepEqual(ports.normalizeRows(null), [], 'null satır üretti');
+    assert.deepEqual(ports.normalizeRows([]), [], 'boş liste satır üretti');
+  });
+
+  /* 1.3.0: Defender hızlı tarama. Ayrıştırıcılar ve günlük satırı saf sınanır; `quickScan` yalnızca
+     onay kapısından sınanır ki self test gerçek bir tarama başlatmasın. `diffOf` Defender satırını
+     katmanlı taramalardan ayıklar. */
+  await check('defender sentinel and exit parsing, log entry shape and diff skip', async () => {
+    assert.deepEqual(defender.parseSentinel('NOVUS:OK:0'), { state: 'ok', threats: 0 }, 'temiz işaret okunmadı');
+    assert.deepEqual(defender.parseSentinel('önemsiz\nNOVUS:OK:2\n'), { state: 'ok', threats: 2 }, 'çok satırlı işaret okunmadı');
+    assert.deepEqual(defender.parseSentinel('NOVUS:OK:-1'), { state: 'ok', threats: null }, 'negatif sayı null olmadı');
+    assert.deepEqual(defender.parseSentinel('NOVUS:OK:abc'), { state: 'ok', threats: null }, 'sayı olmayan değer null olmadı');
+    assert.deepEqual(defender.parseSentinel('NOVUS:NO_CMD'), { state: 'nocmd' }, 'komut yok işareti okunmadı');
+    assert.deepEqual(defender.parseSentinel('NOVUS:ERR:  Erişim reddedildi  '), { state: 'error', message: 'Erişim reddedildi' }, 'hata işareti temizlenmedi');
+    assert.deepEqual(defender.parseSentinel('NOVUS:NO_CMD\nson çıktı\nNOVUS:OK:1'), { state: 'ok', threats: 1 }, 'son işaret satırı seçilmedi');
+    assert.deepEqual(defender.parseSentinel('hiçbir işaret yok'), { state: 'none' }, 'işaretsiz çıktı none değil');
+
+    assert.deepEqual(defender.interpretMpCmdRun({ timedOut: true }), { error: lang.t('def.timeout') }, 'zaman aşımı eşlenmedi');
+    assert.deepEqual(defender.interpretMpCmdRun({ missing: true }), { error: lang.t('def.unavailable') }, 'eksik araç eşlenmedi');
+    assert.deepEqual(defender.interpretMpCmdRun({ code: 0, stdout: '', stderr: '' }), { verdict: 'clean', threats: 0 }, 'çıkış 0 temiz değil');
+    assert.deepEqual(defender.interpretMpCmdRun({ code: 2, stdout: '', stderr: '' }), { verdict: 'risk', threats: null }, 'çıkış 2 risk değil');
+    assert.deepEqual(defender.interpretMpCmdRun({ code: 5, stderr: '\n  Hizmet kapalı  \nbaşka satır', stdout: '' }), { error: lang.t('def.failed', { reason: 'Hizmet kapalı' }) }, 'hata nedeni ilk satırdan gelmedi');
+    assert.deepEqual(defender.interpretMpCmdRun({ code: 7, stderr: '', stdout: '' }), { error: lang.t('def.failed', { reason: 'exit 7' }) }, 'boş hata çıkış koduyla yazılmadı');
+
+    const at = 1700000000000;
+    const clean = defender.buildEntry({ at, durationMs: 1200, verdict: 'clean', threats: 0, via: 'powershell' });
+    assert.deepEqual(clean, {
+      id: 'defender-' + at,
+      kind: 'defender',
+      via: 'powershell',
+      at,
+      durationMs: 1200,
+      threats: 0,
+      verdict: 'clean',
+      deep: false,
+      partial: false,
+      ignored: 0,
+      layers: [{ id: 'defender', status: 'done', ms: 1200, count: 0, error: null, counts: {} }],
+      findings: [],
+      counts: { total: 0, high: 0, medium: 0, low: 0, info: 0 },
+    }, 'temiz Defender satırı beklenen biçimde değil');
+    const risk = defender.buildEntry({ at: at + 1000, durationMs: 800, verdict: 'risk', threats: 3, via: 'mpcmdrun' });
+    assert.equal(risk.verdict, 'risk', 'risk kararı düşmedi');
+    assert.equal(risk.via, 'mpcmdrun', 'MpCmdRun yolu yazılmadı');
+    assert.equal(risk.threats, 3, 'tehdit sayısı taşınmadı');
+    assert.equal(risk.layers[0].count, 3, 'katman sayısı tehdit sayısı değil');
+    assert.equal(risk.counts.total, 3, 'toplam tehdit sayısı yanlış');
+    assert.equal(risk.counts.high, 3, 'yüksek tehdit sayısı yanlış');
+    assert.equal(risk.id, 'defender-' + (at + 1000), 'risk satırı kimliği yanlış');
+    const caution = defender.buildEntry({ at: at + 2000, durationMs: 900, verdict: 'caution', threats: null, via: 'bilinmeyen' });
+    assert.equal(caution.verdict, 'caution', 'temkinli karar düşmedi');
+    assert.equal(caution.via, 'powershell', 'bilinmeyen yol powershell sayılmadı');
+    assert.equal(caution.threats, null, 'bilinmeyen tehdit null olmadı');
+    assert.equal(caution.counts.total, 0, 'bilinmeyen tehdit sıfır sayılmadı');
+    assert.equal(caution.layers[0].count, 0, 'bilinmeyen tehdit katmana yazıldı');
+
+    const scan = (id, whenMs) => ({
+      id,
+      at: whenMs,
+      kind: 'scan',
+      layers: [{ id: 'recent', status: 'done', ms: 10, count: 0, error: null, counts: {} }],
+      findings: [],
+      counts: { total: 0, high: 0, medium: 0, low: 0, info: 0 },
+    });
+    const older = scan('scan-old', at - 2000);
+    const newer = scan('scan-new', at);
+    const skipped = security.diffOf([newer, risk, older]);
+    assert.deepEqual(skipped, security.diffOf([newer, older]), 'diffOf Defender satırını ayıklamadı');
+    assert.equal(skipped.comparable, true, 'katmanlı geçmiş karşılaştırılabilir değil');
+    assert.equal(skipped.latestId, 'scan-new', 'en yeni tarama kimliği yanlış');
+    assert.equal(skipped.previousId, 'scan-old', 'önceki tarama kimliği yanlış');
+    assert.deepEqual(skipped.layers, ['recent'], 'ortak katman listesi yanlış');
+    assert.equal(security.diffReports(risk, newer).comparable, false, 'Defender satırı katmanlı sanıldı');
+    assert.equal(security.diffOf([risk]).comparable, false, 'tek Defender satırı karşılaştırılabilir sayıldı');
+
+    const gate = await defender.quickScan({});
+    assert.equal(gate.error, lang.t('def.needConfirm'), 'onaysız hızlı tarama kapısı açık');
+    assert.equal(gate.ok, undefined, 'onaysız hızlı tarama başladı');
+  });
+
+  /* 1.3.0: içe aktarılan reklam listelerini yenileme. Her çağrı diskten okur: ilk çağrı değişmedi
+     der, dosya büyüyünce kural hemen yürürlüğe girer, dosya silinince satır kayıp işaretlenir ama
+     ayarlardan düşmez ve kuralı yürürlükten kalkar. */
+  await check('adblock refreshLists re-reads imports, reports changes and missing files', () => {
+    const saved = JSON.parse(JSON.stringify(store.get().adBlock ?? {}));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novus-adrefresh-'));
+    const file = path.join(dir, 'custom.txt');
+    try {
+      fs.writeFileSync(file, '||ads.novus-adrefresh.invalid^\n', 'utf8');
+      store.update((data) => { data.adBlock = { ...saved, enabled: true, custom: [], lists: [], allowlist: [] }; });
+      adblock.reload();
+      const imported = adblock.importList(file);
+      assert.equal(imported.ok, true, `liste içe aktarılamadı: ${JSON.stringify(imported)}`);
+      assert.equal(imported.listFiles.length, 1, 'içe aktarılan liste durumda yok');
+
+      const first = adblock.refreshLists();
+      assert.equal(first.ok, true, 'yenileme başarısız');
+      /* `total` is the blocked-request tally every status response carries; the list count has
+         its own field so the card's blocked counter and the refresh report cannot collide. */
+      assert.equal(first.listTotal, 1, 'yenileme liste sayısı yanlış');
+      assert.equal(first.refreshed, 1, 'yenilenen liste sayılmadı');
+      assert.equal(first.changed, 0, 'değişmeyen dosya değişti sayıldı');
+      assert.equal(first.missing, 0, 'var olan dosya kayıp sayıldı');
+      assert.equal(first.lists[0].name, 'custom.txt', 'satır adı dosya adı değil');
+      assert.equal(first.lists[0].ok, true, 'satır başarısız');
+      assert.equal(first.lists[0].changed, false, 'ilk yenilemede değişti dendi');
+      assert.ok(first.lists[0].lines >= 1 && first.lists[0].bytes > 0, 'satır boyutu okunmadı');
+      assert.equal(adblock.test('https://ads.novus-adrefresh.invalid/banner.js').blocked, true, 'içe aktarılan kural engellemedi');
+
+      fs.appendFileSync(file, '||track.novus-adrefresh.invalid^\n', 'utf8');
+      const second = adblock.refreshLists();
+      assert.equal(second.refreshed, 1, 'değişen dosya yenilenmedi');
+      assert.equal(second.changed, 1, 'değişen dosya sayılmadı');
+      assert.equal(second.missing, 0, 'değişen dosya kayıp sayıldı');
+      assert.equal(second.lists[0].changed, true, 'satır değişimi bildirmedi');
+      assert.equal(adblock.test('https://track.novus-adrefresh.invalid/p.js').blocked, true, 'yeni kural devreye girmedi');
+
+      const third = adblock.refreshLists();
+      assert.equal(third.changed, 0, 'ikinci yenileme hâlâ değişti diyor');
+      assert.equal(third.refreshed, 1, 'ikinci yenileme dosyayı yitirdi');
+
+      fs.rmSync(file);
+      const gone = adblock.refreshLists();
+      assert.equal(gone.missing, 1, 'silinen dosya kayıp sayılmadı');
+      assert.equal(gone.refreshed, 0, 'silinen dosya yenilendi sayıldı');
+      assert.equal(gone.changed, 0, 'silinen dosya değişti sayıldı');
+      assert.equal(gone.lists[0].ok, false, 'silinen dosya satırı başarılı');
+      assert.equal(adblock.status().listFiles.length, 1, 'kayıp liste ayarlardan düştü');
+      assert.equal(adblock.test('https://ads.novus-adrefresh.invalid/banner.js').blocked, false, 'silinen listenin kuralı hâlâ yürürlükte');
+      assert.equal(adblock.test('https://track.novus-adrefresh.invalid/p.js').blocked, false, 'silinen listenin ikinci kuralı yürürlükte');
+    } finally {
+      store.update((data) => { data.adBlock = saved; });
+      adblock.reload();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   if (probe) {
     await check('every route renders its page', async () => {
       const result = await probe(`(async () => {
@@ -3424,7 +3825,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         location.hash = '#/hub';
         return { ok: true, wide };
       })()`);
-      assert.ok(result?.ok, `kullanım kolaylığı kontrolleri başarısız: ${JSON.stringify(result)}`);
+      assert.ok(result?.ok, `kullanım kolaylığı kontrolleri başarısız: ${JSON.stringify(result)} (sidebarCollapsed=${store.get().settings.sidebarCollapsed})`);
     });
 
     /*
@@ -4087,6 +4488,173 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       assert.equal(tabs.snapshot().tabs.length, 0, 'ayırma testi sekme bıraktı');
       assert.equal(live(), before, 'test sonrası pencere sayısı düzelmedi');
     });
+
+    /* 1.3.0: Ctrl+Shift+T yığını. Yalnızca gezilebilir adresler yığına düşer, yığın en fazla 25
+       satır tutar, boş yığın kullanıcıya bilgi mesajı döndürür. */
+    await check('Ctrl+Shift+T stack keeps restorable tabs, caps at 25 and reports empty', async () => {
+      tabs.disposeAll();
+      tabs.closedStack.length = 0;
+      try {
+        const made = tabs.createTab('https://novus.invalid/reopen-a', { defer: true, activate: true });
+        assert.ok(made?.id != null, 'sekme açılamadı');
+        tabs.close(made.id);
+        assert.equal(tabs.snapshot().closed, 1, 'kapanan sekme yığına düşmedi');
+
+        const blank = tabs.createTab('about:blank', { activate: true });
+        tabs.close(blank.id);
+        assert.equal(tabs.snapshot().closed, 1, 'about:blank yığına yazıldı');
+
+        const back = tabs.reopenClosed();
+        assert.equal(back.ok, true, 'geri açma başarısız: ' + JSON.stringify(back));
+        assert.equal(back.url, 'https://novus.invalid/reopen-a', 'yanlış adres geri açıldı');
+        assert.equal(back.closed, 0, 'yığın boşalmadı');
+        const snap = tabs.snapshot();
+        assert.equal(snap.activeId, back.id, 'geri açılan sekme etkinleşmedi');
+        assert.equal(snap.tabs.find((t) => t.id === back.id)?.url, 'https://novus.invalid/reopen-a', 'geri açılan sekme şeritte yok');
+
+        const none = tabs.reopenClosed();
+        assert.equal(none.empty, true, 'boş yığın empty bayrağı taşımıyor');
+        assert.equal(none.closed, 0, 'boş yığın kapalı sayısı yanlış');
+        assert.equal(none.error, lang.t('tab.reopenNone'), 'boş yığın mesajı farklı');
+
+        tabs.disposeAll();
+        tabs.closedStack.length = 0;
+        for (let i = 0; i <= 26; i += 1) {
+          const tab = tabs.createTab(`https://novus.invalid/cap/${i}`, { defer: true, activate: false });
+          assert.ok(tab?.id != null, `sınır sekmesi açılamadı: ${i}`);
+          tabs.close(tab.id);
+        }
+        assert.equal(tabs.snapshot().closed, 25, 'yığın 25 satırla sınırlanmadı: ' + tabs.snapshot().closed);
+        const capped = tabs.reopenClosed();
+        assert.equal(capped.ok, true, 'sınırdaki son sekme geri açılamadı');
+        assert.equal(capped.url, 'https://novus.invalid/cap/26', 'yığın en yeni sekmeyi tutmadı: ' + capped.url);
+        assert.equal(capped.closed, 24, 'geri açma sonrası yığın sayısı yanlış');
+      } finally {
+        tabs.disposeAll();
+        tabs.closedStack.length = 0;
+      }
+    });
+
+    /* 1.3.0: uyuyan sekmeler. `sleepAfter` 0 iken süpürme hiçbir şey yapmaz; süre dolunca yalnızca
+       boştaki arka plan sekmesi uyur, etkin/sabit/taze sekmeler uyanık kalır; elle uyutma etkin
+       sekmeyi reddeder ve uyanan sekme taze görünümle geri gelir. */
+    await check('sleeping tabs respect the setting, exemptions and manual actions', async () => {
+      const savedSleepAfter = store.get().settings.sleepAfter;
+      tabs.disposeAll();
+      tabs.closedStack.length = 0;
+      try {
+        store.setSettings({ sleepAfter: 0 });
+        const active = tabs.createTab('about:blank', { title: 'Etkin', activate: true });
+        const idleBg = tabs.createTab('about:blank', { title: 'Arka', activate: false });
+        tabs.tabs.get(idleBg.id).lastActive = Date.now() - 16 * 60 * 1000;
+        assert.deepEqual(tabs.sweepSleep(), { swept: 0 }, 'kapalı uyku arka sekmeyi uyuttu');
+        assert.equal(tabs.snapshot().tabs.find((t) => t.id === idleBg.id).sleeping, false, 'sleepAfter 0 iken sekme uyudu');
+
+        store.setSettings({ sleepAfter: 15 });
+        tabs.sweepSleep();
+        assert.equal(tabs.snapshot().tabs.find((t) => t.id === idleBg.id).sleeping, true, 'boşta kalan arka sekme uyumadı');
+        assert.equal(tabs.viewOf(idleBg.id), null, 'uyuyan sekmenin görünümü kaldı');
+        assert.equal(tabs.snapshot().tabs.find((t) => t.id === active.id).sleeping, false, 'etkin sekme uyudu');
+
+        const pinned = tabs.createTab('about:blank', { title: 'Sabit', activate: false, pinned: true });
+        tabs.tabs.get(pinned.id).lastActive = Date.now() - 20 * 60 * 1000;
+        tabs.sweepSleep();
+        assert.equal(tabs.snapshot().tabs.find((t) => t.id === pinned.id).sleeping, false, 'sabit sekme uyudu');
+
+        const fresh = tabs.createTab('about:blank', { title: 'Taze', activate: false });
+        tabs.sweepSleep();
+        assert.equal(tabs.snapshot().tabs.find((t) => t.id === fresh.id).sleeping, false, 'taze arka sekme hemen uyudu');
+
+        assert.equal(tabs.sleepTab(active.id).error, lang.t('tab.sleepActive'), 'etkin sekme elle uyutuldu');
+        assert.equal(tabs.sleepTab(999999).error, lang.t('tab.missing'), 'olmayan sekme uyutuldu');
+
+        const slept = tabs.sleepTab(fresh.id);
+        assert.equal(slept.ok, true, 'elle uyutma başarısız: ' + JSON.stringify({ error: slept.error }));
+        assert.equal(slept.already, undefined, 'ilk uyutma zaten uyuyor dedi');
+        assert.equal(tabs.snapshot().tabs.find((t) => t.id === fresh.id).sleeping, true, 'elle uyutulan sekme uyumadı');
+        assert.equal(tabs.viewOf(fresh.id), null, 'elle uyutulan sekmenin görünümü kaldı');
+
+        const again = tabs.sleepTab(fresh.id);
+        assert.equal(again.ok, true, 'ikinci uyutma hata verdi');
+        assert.equal(again.already, true, 'ikinci uyutma zaten uyuyor demedi');
+
+        tabs.activate(fresh.id);
+        assert.equal(tabs.snapshot().tabs.find((t) => t.id === fresh.id).sleeping, false, 'uyandırılan sekme hâlâ uyuyor');
+        assert.ok(tabs.viewOf(fresh.id), 'uyandırılan sekmenin görünümü yok');
+        assert.equal(tabs.snapshot().activeId, fresh.id, 'uyandırılan sekme etkinleşmedi');
+      } finally {
+        store.setSettings({ sleepAfter: savedSleepAfter });
+        tabs.disposeAll();
+        tabs.closedStack.length = 0;
+      }
+    });
+
+    /* 1.3.0: çalışma alanı uygulama. `replace` şeridi kümeden kurar (sabitler solda, ilk normal
+       sekme etkin, eski sekmeler Ctrl+Shift+T yığına düşer), `append` yalnızca kalan yere ekler,
+       boş ya da açılamayan küme reddedilir. */
+    await check('workspace apply replaces, appends within the tab limit and rejects empty sets', async () => {
+      tabs.disposeAll();
+      tabs.closedStack.length = 0;
+      try {
+        const old = tabs.createTab('https://novus.invalid/eski', { defer: true, activate: true });
+        assert.ok(old?.id != null, 'eski sekme açılamadı');
+        const entries = [
+          { url: 'https://novus.invalid/normal-bir', title: 'Bir', pinned: false },
+          { url: 'https://novus.invalid/sabit', title: 'Sabit', pinned: true },
+          { url: 'about:blank', title: 'Bos' },
+        ];
+        const replaced = tabs.applyWorkspace(entries, 'replace');
+        assert.equal(replaced.ok, true, 'değiştirme başarısız: ' + JSON.stringify(replaced));
+        assert.equal(replaced.mode, 'replace', 'kip replace değil');
+        assert.equal(replaced.added, 3, 'küme sekmeleri eklenmedi');
+        assert.equal(replaced.closed, 1, 'eski sekme kapanmadı');
+        assert.equal(replaced.skipped, 0, 'sağlam kümede sekme atlandı');
+        assert.equal(tabs.snapshot().closed, 1, 'kapanan eski sekme Ctrl+Shift+T yığınına düşmedi');
+        let snap = tabs.snapshot();
+        assert.deepEqual(snap.tabs.map((t) => t.url), [
+          'https://novus.invalid/sabit',
+          'https://novus.invalid/normal-bir',
+          'about:blank',
+        ], 'sabit sekme sola gelmedi ya da sıra bozuldu');
+        assert.equal(snap.tabs[0].pinned, true, 'sabit işareti düşmedi');
+        assert.equal(snap.tabs[1].pinned, false, 'normal sekme sabit sayıldı');
+        assert.equal(snap.activeId, snap.tabs[1].id, 'ilk normal sekme etkinleşmedi');
+        assert.ok(tabs.viewOf(snap.activeId), 'etkin sekmenin görünümü yok');
+
+        const added = tabs.applyWorkspace([
+          { url: 'https://novus.invalid/ek-a', title: 'Ek A' },
+          { url: 'https://novus.invalid/ek-b', title: 'Ek B' },
+        ], 'append');
+        assert.equal(added.ok, true, 'ekleme başarısız: ' + JSON.stringify(added));
+        assert.equal(added.mode, 'append', 'kip append değil');
+        assert.equal(added.added, 2, 'eklenen sekme sayısı yanlış');
+        assert.equal(added.skipped, 0, 'yer varken sekme atlandı');
+        assert.equal(added.activeId, snap.activeId, 'ekleme etkin sekmeyi değiştirdi');
+        snap = tabs.snapshot();
+        assert.equal(snap.tabs.length, 5, 'ekleme sonrası sekme sayısı yanlış');
+
+        const fill = [];
+        for (let i = 0; i < 10; i += 1) fill.push({ url: `https://novus.invalid/doldur/${i}` });
+        const partial = tabs.applyWorkspace(fill, 'append');
+        assert.equal(partial.ok, true, 'sınırı aşan ekleme tümden reddedildi');
+        assert.equal(partial.added, 7, 'kalan yere göre sekme eklenmedi');
+        assert.equal(partial.skipped, 3, 'sığmayan sekmeler sayılmadı');
+        assert.equal(tabs.snapshot().tabs.length, 12, 'sekme sınırı aşıldı ya da dolmadı');
+        assert.equal(partial.activeId, snap.activeId, 'kısmi ekleme etkin sekmeyi değiştirdi');
+
+        const full = tabs.applyWorkspace([{ url: 'https://novus.invalid/fazla' }], 'append');
+        assert.equal(full.error, lang.t('tab.limit', { limit: 12 }), 'dolu şeritte sınır hatası farklı: ' + JSON.stringify(full));
+
+        const empty = tabs.applyWorkspace([], 'replace');
+        assert.equal(empty.error, lang.t('ws.errEmpty'), 'boş küme reddedilmedi');
+        assert.deepEqual(Object.keys(empty), ['error'], 'boş küme yanıtı fazla alan taşıyor');
+        const invalid = tabs.applyWorkspace([{ url: 'javascript:alert(1)' }, { url: 'file:///C:/x' }], 'replace');
+        assert.equal(invalid.error, lang.t('ws.errEmpty'), 'açılamayan adreslerden küme kuruldu');
+      } finally {
+        tabs.disposeAll();
+        tabs.closedStack.length = 0;
+      }
+    });
   }
 
   if (process.argv.includes('--launch')) {
@@ -4682,8 +5250,23 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           if (!await wait(() => document.querySelector('[data-tab-host]'))) return { ok: false, reason: 'tarayıcı çizilmedi' };
           if (!await wait(() => document.querySelector('[data-tab-id]'))) return { ok: false, reason: 'sekme şeridi çizilmedi' };
           if (document.querySelector('[data-find-bar]')) return { ok: false, reason: 'çubuk önceden açık' };
-          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
-          if (!await wait(() => document.querySelector('[data-find-bar]'))) return { ok: false, reason: 'Ctrl+F çubuğu açmadı' };
+          const state = () => ({
+            view: document.querySelector('[data-view]')?.getAttribute('data-view') ?? '',
+            rows: document.querySelectorAll('[data-tab-id]').length,
+            act: document.querySelectorAll('[data-tab-id][data-tab-active]').length,
+            host: Boolean(document.querySelector('[data-tab-host]')),
+            overlays: (document.documentElement.dataset.overlays ?? '0').trim(),
+          });
+          /* Şerit henüz çizilirken gönderilen tek tuş bazen kayboluyor (sayfa geçişinin son
+             karesi): kullanıcı gibi tekrar basılır ve açılmazsa DOM durumu bildirilir (1.3.0). */
+          let opened = false;
+          let tries = 0;
+          while (!opened && tries < 4) {
+            tries += 1;
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
+            opened = await wait(() => document.querySelector('[data-find-bar]'), tries === 1 ? 1500 : 1200);
+          }
+          if (!opened) return { ok: false, reason: 'Ctrl+F çubuğu açmadı', tries, state: state() };
           const input = document.querySelector('[data-find-input]');
           if (!input) return { ok: false, reason: 'girdi yok' };
           setValue(input, 'novus');
@@ -6135,6 +6718,779 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       } finally {
         fs.rmSync(uiRoot, { recursive: true, force: true });
       }
+    });
+
+    /* 1.3.0: geçmiş paneli. Ctrl+H paneli açar, üç tohum kayıt en yeni önce listelenir, arama kutusu
+       main tarafındaki süzgeçle tek satıra indirir, satırın × düğmesi kaydı profilden siler ve Escape
+       paneli kapatır — overlay sayacı da sıfıra dönmelidir. */
+    await check('browser: Ctrl+H history panel lists, searches, removes and closes with Escape', async () => {
+      const dict = require(`../shared/locales/${lang.currentLang()}.json`);
+      const before = JSON.parse(JSON.stringify(store.get().history ?? []));
+      tabs.disposeAll();
+      tabs.closedStack.length = 0;
+      try {
+        history.clear();
+        history.record('https://novus.invalid/gecmis-a', 'Geçmiş Alfa');
+        history.record('https://novus.invalid/gecmis-b', 'Geçmiş Beta');
+        history.record('https://novus.invalid/gecmis-c', 'Geçmiş Gama');
+        const seeded = history.list().items.map((row) => row.id);
+        assert.deepEqual(history.list().items.map((row) => row.url), [
+          'https://novus.invalid/gecmis-c',
+          'https://novus.invalid/gecmis-b',
+          'https://novus.invalid/gecmis-a',
+        ], 'geçmiş kayıtları en yeni önce sıralanmadı');
+        assert.equal(seeded.length, 3, 'tohum geçmiş üç kayıt olmalı');
+        tabs.createTab('about:blank', { title: 'Geçmiş', activate: true });
+        const result = await probe(`(async () => {
+          const wait = async (fn, ms = 9000) => {
+            const end = Date.now() + ms;
+            while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+            return false;
+          };
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          const setValue = (input, value) => {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+            setter.call(input, value);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          };
+          const overlays = () => String(document.documentElement.dataset.overlays ?? '').trim();
+          const rows = () => document.querySelectorAll('[data-history-row]');
+          const go = async (hash, view) => {
+            location.hash = hash;
+            return wait(() => {
+              const views = document.querySelectorAll('[data-view]');
+              return views.length === 1 && views[0].getAttribute('data-view') === view;
+            }, 8000);
+          };
+          if (!await go('#/browser', 'browser')) return { ok: false, reason: 'tarayıcı sayfası açılmadı' };
+          if (!await wait(() => Boolean(document.querySelector('[data-history-toggle]')))) return { ok: false, reason: 'geçmiş düğmesi çizilmedi' };
+          if (document.querySelector('[data-history-panel]')) return { ok: false, reason: 'geçmiş paneli kapalıyken görünüyor' };
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', ctrlKey: true, bubbles: true, cancelable: true }));
+          if (!await wait(() => Boolean(document.querySelector('[data-history-panel]')))) return { ok: false, reason: 'Ctrl+H geçmiş panelini açmadı' };
+          if (!await wait(() => rows().length >= 3)) return { ok: false, reason: 'geçmiş satırları listelenmedi: ' + rows().length };
+          if (!await wait(() => overlays().split(' ').includes('history:1'), 3000)) return { ok: false, reason: 'geçmiş paneli katman sayacına yazılmadı: ' + overlays() };
+          const overlaysOpen = overlays();
+          const countBefore = document.querySelector('[data-history-count]')?.textContent?.trim() ?? '';
+          const order = [...rows()].map((row) => row.getAttribute('data-history-id'));
+          const input = document.querySelector('[data-history-input]');
+          if (!input) return { ok: false, reason: 'geçmiş arama kutusu yok' };
+          setValue(input, 'Beta');
+          if (!await wait(() => rows().length === 1)) return { ok: false, reason: 'geçmiş araması tek satıra daralmadı: ' + rows().length };
+          const hit = document.querySelector('[data-history-open]');
+          const foundUrl = hit?.getAttribute('title') ?? '';
+          const foundText = hit?.innerText ?? '';
+          setValue(input, '');
+          if (!await wait(() => rows().length >= 3)) return { ok: false, reason: 'arama temizlenince satırlar dönmedi' };
+          const top = rows()[0];
+          const firstId = top?.getAttribute('data-history-id') ?? '';
+          const removeBtn = top?.querySelector('[data-history-remove]');
+          if (!removeBtn) return { ok: false, reason: 'geçmiş satırı silme düğmesi yok' };
+          removeBtn.click();
+          if (!await wait(() => rows().length === 2 && !document.querySelector('[data-history-id="' + firstId + '"]'))) return { ok: false, reason: 'geçmiş satırı silinmedi' };
+          const countAfter = document.querySelector('[data-history-count]')?.textContent?.trim() ?? '';
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          if (!await wait(() => !document.querySelector('[data-history-panel]'), 3000)) return { ok: false, reason: 'Escape geçmiş panelini kapatmadı' };
+          await sleep(250);
+          const overlaysClosed = overlays() || 'yok';
+          if (!await go('#/hub', 'hub')) return { ok: false, reason: 'hub sayfasına dönülemedi' };
+          await sleep(250);
+          return { ok: true, overlaysOpen, overlaysClosed, countBefore, countAfter, order, firstId, foundUrl, foundText };
+        })()`);
+        assert.ok(result?.ok, `geçmiş paneli doğrulanamadı: ${JSON.stringify(result)}`);
+        assert.deepEqual(result.order, seeded, 'geçmiş satırları en yeni önce sıralanmadı');
+        assert.equal(result.firstId, seeded[0], 'ilk satır en yeni kayıt değil');
+        assert.equal(result.countBefore, dict['hist.count'].replace('{count}', '3'), 'panel sayacı üç kayıt göstermedi');
+        assert.equal(result.countAfter, dict['hist.count'].replace('{count}', '2'), 'silmeden sonra sayacı ikiye düşmedi');
+        assert.ok(result.foundUrl.includes('novus.invalid/gecmis-b'), `arama yanlış adresi buldu: ${result.foundUrl}`);
+        assert.ok(result.foundText.includes('Geçmiş Beta'), `arama sonucu başlığı taşımıyor: ${result.foundText}`);
+        assert.ok(result.overlaysOpen.split(' ').includes('history:1'), `panel katman sayacına yazılmadı: ${result.overlaysOpen}`);
+        assert.ok(result.overlaysClosed.startsWith('0'), `panel kapanınca katman sayacı temizlenmedi: ${result.overlaysClosed}`);
+        const remaining = history.list();
+        assert.equal(remaining.total, 2, 'geçmiş kaydı kalıcı silinmedi');
+        assert.ok(!remaining.items.some((row) => row.id === seeded[0]), 'silinen satır listede kaldı');
+      } finally {
+        tabs.disposeAll();
+        tabs.closedStack.length = 0;
+        store.update((doc) => { doc.history = Array.isArray(before) ? before : []; });
+        await probe(`(async () => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          location.hash = '#/hub';
+          await new Promise((r) => setTimeout(r, 300));
+          return true;
+        })()`);
+      }
+    });
+
+    /* 1.3.0: çalışma alanları paneli. Yerel sunucudaki iki sekme "Set UI" adıyla kaydedilir; "Aç" şeridi
+       kümeyle değiştirir, "Ekle" küneyi açık sekmelerin arkasına katar, çöp kutusu kümeyi siler —
+       satır sayacı, sekme sayısı ve overlay sayacı renderer'dan okunur. */
+    await check('browser: workspace panel saves, replaces, appends and removes from the strip', async () => {
+      const dict = require(`../shared/locales/${lang.currentLang()}.json`);
+      const before = JSON.parse(JSON.stringify(store.get().workspaces ?? []));
+      const html = (title) => '<!doctype html><html><head><meta charset="utf-8"><title>' + title + '</title></head><body><h1>' + title + '</h1></body></html>';
+      const server = http.createServer((req, res) => {
+        if (req.url === '/ws-a') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(html('Küme A')); return; }
+        if (req.url === '/ws-b') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(html('Küme B')); return; }
+        res.writeHead(404); res.end('yok');
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const base = 'http://127.0.0.1:' + server.address().port;
+      const urlA = base + '/ws-a';
+      const urlB = base + '/ws-b';
+      tabs.disposeAll();
+      tabs.closedStack.length = 0;
+      try {
+        store.update((doc) => { doc.workspaces = []; });
+        const tabA = tabs.createTab(urlA, { defer: true, title: 'A', activate: true });
+        const tabB = tabs.createTab(urlB, { defer: true, title: 'B', activate: false });
+        assert.ok(tabA?.id != null && tabB?.id != null, 'çalışma alanı sekmeleri açılamadı');
+        const saved = await probe(`(async () => {
+          const wait = async (fn, ms = 9000) => {
+            const end = Date.now() + ms;
+            while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+            return false;
+          };
+          const setValue = (input, value) => {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+            setter.call(input, value);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          };
+          const overlays = () => String(document.documentElement.dataset.overlays ?? '').trim();
+          const go = async (hash, view) => {
+            location.hash = hash;
+            return wait(() => {
+              const views = document.querySelectorAll('[data-view]');
+              return views.length === 1 && views[0].getAttribute('data-view') === view;
+            }, 8000);
+          };
+          if (!await go('#/browser', 'browser')) return { ok: false, reason: 'tarayıcı sayfası açılmadı' };
+          if (!await wait(() => Boolean(document.querySelector('[data-workspaces-toggle]')))) return { ok: false, reason: 'çalışma alanı düğmesi çizilmedi' };
+          if (document.querySelector('[data-workspaces-panel]')) return { ok: false, reason: 'çalışma alanı paneli kapalıyken görünüyor' };
+          document.querySelector('[data-workspaces-toggle]').click();
+          if (!await wait(() => Boolean(document.querySelector('[data-workspaces-panel]')))) return { ok: false, reason: 'çalışma alanı paneli açılmadı' };
+          if (!await wait(() => Boolean(document.querySelector('[data-workspaces-empty]')))) return { ok: false, reason: 'boş çalışma alanı durumu görünmedi' };
+          if (!await wait(() => overlays().split(' ').includes('workspaces:1'), 3000)) return { ok: false, reason: 'panel katman sayacına yazılmadı: ' + overlays() };
+          const overlaysOpen = overlays();
+          const saveBtn = document.querySelector('[data-workspaces-save]');
+          const input = document.querySelector('[data-workspaces-input]');
+          if (!saveBtn || !input) return { ok: false, reason: 'kaydetme alanı eksik' };
+          const disabledBefore = Boolean(saveBtn.disabled);
+          const emptyBefore = document.querySelector('[data-workspaces-count]')?.textContent?.trim() ?? '';
+          setValue(input, 'Set UI');
+          if (!await wait(() => !document.querySelector('[data-workspaces-save]').disabled)) return { ok: false, reason: 'ad yazılınca kaydet düğmesi açılmadı' };
+          document.querySelector('[data-workspaces-save]').click();
+          if (!await wait(() => document.querySelectorAll('[data-workspace-row]').length === 1)) return { ok: false, reason: 'kaydedilen küme satırı çizilmedi' };
+          const row = document.querySelector('[data-workspace-row]');
+          const countAfter = document.querySelector('[data-workspaces-count]')?.textContent?.trim() ?? '';
+          const tabsText = row.querySelector('[data-workspace-tabs]')?.textContent?.trim() ?? '';
+          const name = row.querySelector('span[title]')?.getAttribute('title') ?? '';
+          const inputAfter = document.querySelector('[data-workspaces-input]')?.value ?? '';
+          return { ok: true, overlaysOpen, disabledBefore, emptyBefore, countAfter, tabsText, name, inputAfter, id: row.getAttribute('data-workspace-id') ?? '' };
+        })()`);
+        assert.ok(saved?.ok, `çalışma alanı kaydedilemedi: ${JSON.stringify(saved)}`);
+        assert.equal(saved.disabledBefore, true, 'boş adla kaydet düğmesi açıktı');
+        assert.equal(saved.emptyBefore, dict['ws.count'].replace('{count}', '0'), 'boş panel sayacı sıfır değil');
+        assert.equal(saved.name, 'Set UI', 'kaydedilen küme adı satırda yok');
+        assert.equal(saved.tabsText, dict['ws.tabs'].replace('{count}', '2'), 'küme satırı iki sekme göstermedi');
+        assert.equal(saved.countAfter, dict['ws.count'].replace('{count}', '1'), 'kayıttan sonra panel sayacı bir değil');
+        assert.equal(saved.inputAfter, '', 'kayıttan sonra ad kutusu temizlenmedi');
+        assert.ok(saved.overlaysOpen.split(' ').includes('workspaces:1'), `panel katman sayacına yazılmadı: ${saved.overlaysOpen}`);
+        const listed = workspaces.list();
+        assert.equal(listed.total, 1, 'küme store kaydına yazılmadı');
+        const item = listed.items[0];
+        assert.equal(item.id, saved.id, 'kaydedilen küme kimliği satırla eşleşmiyor');
+        assert.equal(item.name, 'Set UI', 'küme adı kaydı tutmuyor');
+        assert.deepEqual(item.tabs.map((tab) => tab.url), [urlA, urlB], 'küme açık şeridin adreslerini saklamadı');
+
+        const replaced = await probe(`(async () => {
+          const wait = async (fn, ms = 6000) => {
+            const end = Date.now() + ms;
+            while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+            return false;
+          };
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          const row = document.querySelector('[data-workspace-row]');
+          const btn = row?.querySelector('[data-workspace-open]');
+          if (!btn) return { ok: false, reason: 'Aç düğmesi yok' };
+          btn.click();
+          if (!await wait(() => !document.querySelector('[data-workspaces-panel]'))) return { ok: false, reason: 'panel kapanmadı' };
+          await sleep(500);
+          return { ok: true };
+        })()`);
+        assert.ok(replaced?.ok, `çalışma alanı uygulanamadı: ${JSON.stringify(replaced)}`);
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        let snap = tabs.snapshot();
+        assert.equal(snap.tabs.length, 2, 'değiştirme sonrası sekme sayısı iki değil');
+        assert.deepEqual(snap.tabs.map((tab) => tab.url), [urlA, urlB], 'değiştirme şeridi kümeden kurmadı');
+        assert.equal(snap.activeId, snap.tabs[0].id, 'ilk normal sekme etkinleşmedi');
+        assert.ok(tabs.viewOf(snap.activeId), 'etkin sekmenin görünümü yok');
+        const afterReplaceActive = snap.activeId;
+
+        const appended = await probe(`(async () => {
+          const wait = async (fn, ms = 6000) => {
+            const end = Date.now() + ms;
+            while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+            return false;
+          };
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          const toggle = document.querySelector('[data-workspaces-toggle]');
+          if (!toggle) return { ok: false, reason: 'çalışma alanı düğmesi yok' };
+          toggle.click();
+          if (!await wait(() => Boolean(document.querySelector('[data-workspace-row]')))) return { ok: false, reason: 'panelde küme satırı yok' };
+          const btn = document.querySelector('[data-workspace-row] [data-workspace-append]');
+          if (!btn) return { ok: false, reason: 'Ekle düğmesi yok' };
+          btn.click();
+          if (!await wait(() => !document.querySelector('[data-workspaces-panel]'))) return { ok: false, reason: 'panel kapanmadı' };
+          await sleep(500);
+          return { ok: true };
+        })()`);
+        assert.ok(appended?.ok, `çalışma alanı eklenemedi: ${JSON.stringify(appended)}`);
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        snap = tabs.snapshot();
+        assert.equal(snap.tabs.length, 4, 'ekleme sonrası sekme sayısı dört değil');
+        assert.deepEqual(snap.tabs.map((tab) => tab.url), [urlA, urlB, urlA, urlB], 'eklenen sekmeler şeridin sonuna gelmedi');
+        assert.equal(snap.activeId, afterReplaceActive, 'ekleme etkin sekmeyi değiştirdi');
+
+        const removed = await probe(`(async () => {
+          const wait = async (fn, ms = 6000) => {
+            const end = Date.now() + ms;
+            while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+            return false;
+          };
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          const overlays = () => String(document.documentElement.dataset.overlays ?? '').trim();
+          const go = async (hash, view) => {
+            location.hash = hash;
+            return wait(() => {
+              const views = document.querySelectorAll('[data-view]');
+              return views.length === 1 && views[0].getAttribute('data-view') === view;
+            }, 8000);
+          };
+          const toggle = document.querySelector('[data-workspaces-toggle]');
+          if (!toggle) return { ok: false, reason: 'çalışma alanı düğmesi yok' };
+          toggle.click();
+          if (!await wait(() => Boolean(document.querySelector('[data-workspace-row]')))) return { ok: false, reason: 'panelde küme satırı yok' };
+          const btn = document.querySelector('[data-workspace-row] [data-workspace-remove]');
+          if (!btn) return { ok: false, reason: 'silme düğmesi yok' };
+          btn.click();
+          if (!await wait(() => document.querySelectorAll('[data-workspace-row]').length === 0 && Boolean(document.querySelector('[data-workspaces-empty]')))) return { ok: false, reason: 'küme satırı silinmedi' };
+          const countZero = document.querySelector('[data-workspaces-count]')?.textContent?.trim() ?? '';
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          if (!await wait(() => !document.querySelector('[data-workspaces-panel]'), 3000)) return { ok: false, reason: 'Escape paneli kapatmadı' };
+          await sleep(250);
+          const overlaysClosed = overlays() || 'yok';
+          if (!await go('#/hub', 'hub')) return { ok: false, reason: 'hub sayfasına dönülemedi' };
+          await sleep(250);
+          return { ok: true, countZero, overlaysClosed };
+        })()`);
+        assert.ok(removed?.ok, `çalışma alanı paneli doğrulanamadı: ${JSON.stringify(removed)}`);
+        assert.equal(removed.countZero, dict['ws.count'].replace('{count}', '0'), 'silindikten sonra panel sayacı sıfırlanmadı');
+        assert.ok(removed.overlaysClosed.startsWith('0'), `panel kapanınca katman sayacı temizlenmedi: ${removed.overlaysClosed}`);
+        assert.equal(workspaces.list().total, 0, 'küme kayıttan silinmedi');
+      } finally {
+        tabs.disposeAll();
+        tabs.closedStack.length = 0;
+        store.update((doc) => { doc.workspaces = Array.isArray(before) ? before : []; });
+        await probe(`(async () => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          location.hash = '#/hub';
+          await new Promise((r) => setTimeout(r, 300));
+          return true;
+        })()`);
+        server.closeAllConnections?.();
+        server.close();
+      }
+    });
+
+    /* 1.3.0: uyuyan sekmeler arayüzden. Arka plan sekmesinin menüsünde "Bu sekmeyi uyut" satırı vardır,
+       tıklanınca görünüm kapanır ve şeritte uyku işareti belirir; etkin sekmenin menüsünde bu satır
+       yoktur ve uyuyan sekmeye tıklamak onu yeniden uyandırır. */
+    await check('browser: tab menu sleeps a background tab and clicking it wakes the tab', async () => {
+      tabs.disposeAll();
+      tabs.closedStack.length = 0;
+      try {
+        const act = tabs.createTab('about:blank', { title: 'Etkin', activate: true });
+        const bg = tabs.createTab('about:blank', { title: 'Uyku', activate: false });
+        assert.ok(act?.id != null && bg?.id != null, 'uyku sekmeleri açılamadı');
+        const slept = await probe(`(async () => {
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          const wait = async (fn, ms = 9000) => {
+            const end = Date.now() + ms;
+            while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+            return false;
+          };
+          const go = async (hash, view) => {
+            location.hash = hash;
+            return wait(() => {
+              const views = document.querySelectorAll('[data-view]');
+              return views.length === 1 && views[0].getAttribute('data-view') === view;
+            }, 8000);
+          };
+          const root = () => document.querySelector('[data-view="browser"] [data-tab-layout]');
+          const pick = (id) => {
+            const els = [...document.querySelectorAll('[data-view="browser"] [data-tab-layout] [data-tab-id="' + id + '"]')];
+            return els.length ? els[els.length - 1] : null;
+          };
+          const openDropdown = () => {
+            if ((root()?.getAttribute('data-tab-layout') ?? '') !== 'switcher') return;
+            const toggle = root()?.querySelector('button[aria-expanded]');
+            if (toggle && toggle.getAttribute('aria-expanded') !== 'true') toggle.click();
+          };
+          if (!await go('#/browser', 'browser')) return { ok: false, reason: 'tarayıcı sayfası açılmadı' };
+          if (!await wait(() => Boolean(root()))) return { ok: false, reason: 'sekme şeridi çizilmedi' };
+          openDropdown();
+          if (!await wait(() => Boolean(pick(${act.id})) && Boolean(pick(${bg.id})))) return { ok: false, reason: 'sekme satırları şeritte yok' };
+          const beforeAttr = pick(${bg.id}).getAttribute('data-tab-sleeping') ?? '';
+          const chipBefore = Boolean(pick(${bg.id}).querySelector('[data-tab-sleeping-mark="1"]'));
+          pick(${bg.id}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 320, clientY: 96 }));
+          if (!await wait(() => Boolean(document.querySelector('[data-tab-menu]')))) return { ok: false, reason: 'sekme menüsü açılmadı' };
+          const items = [...document.querySelectorAll('[data-tab-menu] [data-menu-action]')].map((el) => el.getAttribute('data-menu-action'));
+          const sleepBtn = document.querySelector('[data-tab-menu] [data-menu-action="sleep"]');
+          if (!sleepBtn) return { ok: false, reason: 'menüde uyut satırı yok', items };
+          sleepBtn.click();
+          await sleep(220);
+          openDropdown();
+          if (!await wait(() => pick(${bg.id})?.getAttribute('data-tab-sleeping') === '1')) return { ok: false, reason: 'uyuyan sekme işareti şeritte belirmedi' };
+          const chip = Boolean(pick(${bg.id})?.querySelector('[data-tab-sleeping-mark="1"]') || pick(${bg.id})?.parentElement?.querySelector('[data-tab-sleeping-mark="1"]'));
+          const menuGone = await wait(() => !document.querySelector('[data-tab-menu]'), 3000);
+          return { ok: true, beforeAttr, chipBefore, chip, menuGone, items };
+        })()`);
+        assert.ok(slept?.ok, `elle uyutma menüsü doğrulanamadı: ${JSON.stringify(slept)}`);
+        assert.equal(slept.beforeAttr, '', 'uyanık sekme baştan uyuyor görünüyor');
+        assert.equal(slept.chipBefore, false, 'uyanık sekmede uyku işareti vardı');
+        assert.ok(slept.items.includes('sleep'), `menüde uyut satırı yok: ${JSON.stringify(slept.items)}`);
+        assert.equal(slept.chip, true, 'uyuyan sekmede uyku işareti belirmedi');
+        assert.equal(slept.menuGone, true, 'menü seçimden sonra kapanmadı');
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        let snap = tabs.snapshot();
+        assert.equal(snap.tabs.find((tab) => tab.id === bg.id)?.sleeping, true, 'arka plan sekmesi uyumadı');
+        assert.equal(tabs.viewOf(bg.id), null, 'uyuyan sekmenin görünümü kaldı');
+
+        const activeMenu = await probe(`(async () => {
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          const wait = async (fn, ms = 6000) => {
+            const end = Date.now() + ms;
+            while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+            return false;
+          };
+          const root = () => document.querySelector('[data-view="browser"] [data-tab-layout]');
+          const pick = (id) => {
+            const els = [...document.querySelectorAll('[data-view="browser"] [data-tab-layout] [data-tab-id="' + id + '"]')];
+            return els.length ? els[els.length - 1] : null;
+          };
+          if ((root()?.getAttribute('data-tab-layout') ?? '') === 'switcher') {
+            const btn = root()?.querySelector('button[aria-expanded]');
+            if (btn && btn.getAttribute('aria-expanded') !== 'true') btn.click();
+          }
+          if (!await wait(() => Boolean(pick(${act.id})))) return { ok: false, reason: 'etkin sekme satırı yok' };
+          pick(${act.id}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 220, clientY: 96 }));
+          if (!await wait(() => Boolean(document.querySelector('[data-tab-menu]')))) return { ok: false, reason: 'sekme menüsü açılmadı' };
+          const actions = [...document.querySelectorAll('[data-tab-menu] [data-menu-action]')].map((el) => el.getAttribute('data-menu-action'));
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          const closed = await wait(() => !document.querySelector('[data-tab-menu]'), 3000);
+          await sleep(200);
+          return { ok: true, closed, actions };
+        })()`);
+        assert.ok(activeMenu?.ok, `etkin sekme menüsü doğrulanamadı: ${JSON.stringify(activeMenu)}`);
+        assert.equal(activeMenu.closed, true, 'Escape sekme menüsünü kapatmadı');
+        assert.ok(!activeMenu.actions.includes('sleep'), `etkin sekme menüsünde uyut satırı var: ${JSON.stringify(activeMenu.actions)}`);
+        assert.ok(activeMenu.actions.includes('activate') && activeMenu.actions.includes('pin') && activeMenu.actions.includes('close'), `etkin sekme menüsü beklenen satırları taşımıyor: ${JSON.stringify(activeMenu.actions)}`);
+
+        const woke = await probe(`(async () => {
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          const wait = async (fn, ms = 9000) => {
+            const end = Date.now() + ms;
+            while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+            return false;
+          };
+          const go = async (hash, view) => {
+            location.hash = hash;
+            return wait(() => {
+              const views = document.querySelectorAll('[data-view]');
+              return views.length === 1 && views[0].getAttribute('data-view') === view;
+            }, 8000);
+          };
+          const root = () => document.querySelector('[data-view="browser"] [data-tab-layout]');
+          const pick = (id) => {
+            const els = [...document.querySelectorAll('[data-view="browser"] [data-tab-layout] [data-tab-id="' + id + '"]')];
+            return els.length ? els[els.length - 1] : null;
+          };
+          if ((root()?.getAttribute('data-tab-layout') ?? '') === 'switcher') {
+            const btn = root()?.querySelector('button[aria-expanded]');
+            if (btn && btn.getAttribute('aria-expanded') !== 'true') btn.click();
+          }
+          if (!await wait(() => Boolean(pick(${bg.id})))) return { ok: false, reason: 'uyuyan sekme satırı yok' };
+          pick(${bg.id}).click();
+          const wokeUp = await wait(() => {
+            const els = [...document.querySelectorAll('[data-view="browser"] [data-tab-layout] [data-tab-id="' + ${bg.id} + '"]')];
+            return els.some((el) => el.getAttribute('data-tab-active') === '1' && el.getAttribute('data-tab-sleeping') !== '1');
+          });
+          if (!wokeUp) return { ok: false, reason: 'tıklanan uyuyan sekme uyanmadı' };
+          await sleep(250);
+          if (!await go('#/hub', 'hub')) return { ok: false, reason: 'hub sayfasına dönülemedi' };
+          await sleep(250);
+          return { ok: true };
+        })()`);
+        assert.ok(woke?.ok, `uyuyan sekme uyandırılamadı: ${JSON.stringify(woke)}`);
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        snap = tabs.snapshot();
+        assert.equal(snap.activeId, bg.id, 'uyandırılan sekme etkinleşmedi');
+        assert.equal(snap.tabs.find((tab) => tab.id === bg.id)?.sleeping, false, 'uyandırılan sekme hâlâ uyuyor');
+        assert.ok(tabs.viewOf(bg.id), 'uyandırılan sekmenin görünümü yok');
+      } finally {
+        tabs.disposeAll();
+        tabs.closedStack.length = 0;
+        await probe(`(async () => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          location.hash = '#/hub';
+          await new Promise((r) => setTimeout(r, 300));
+          return true;
+        })()`);
+      }
+    });
+
+    /* 1.3.0: ayarlar araması. "reklam" yalnızca reklam engelleme kartını bırakır ve sayaç 1/14 olur,
+       eşleşmeyen sorgu boş durumu çizer, temizle düğmesi ve Escape sorguyu silip bütün kartları geri getirir. */
+    await check('settings: search filters cards, reports counts and clears on Escape', async () => {
+      const dict = require(`../shared/locales/${lang.currentLang()}.json`);
+      const total = 14;
+      const countText = (shown) => dict['set.searchCount'].replace('{shown}', String(shown)).replace('{total}', String(total));
+      const result = await probe(`(async () => {
+        const wait = async (fn, ms = 9000) => {
+          const end = Date.now() + ms;
+          while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+          return false;
+        };
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const setValue = (input, value) => {
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+          setter.call(input, value);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        const input = () => document.querySelector('[data-settings-search]');
+        const hidden = () => document.querySelectorAll('[data-settings-card][data-settings-hidden="1"]').length;
+        const count = () => document.querySelector('[data-settings-search-count]')?.textContent?.trim() ?? '';
+        const card = (id) => document.querySelector('[data-settings-card="' + id + '"]');
+        const snap = () => ({
+          hidden: hidden(),
+          count: count(),
+          empty: Boolean(document.querySelector('[data-settings-empty]')),
+          clear: Boolean(document.querySelector('[data-settings-search-clear]')),
+          value: input()?.value ?? '',
+          adHidden: card('adblock')?.getAttribute('data-settings-hidden') ?? '',
+          aboutHidden: card('about')?.getAttribute('data-settings-hidden') ?? '',
+        });
+        const go = async (hash, view) => {
+          location.hash = hash;
+          return wait(() => {
+            const views = document.querySelectorAll('[data-view]');
+            return views.length === 1 && views[0].getAttribute('data-view') === view;
+          }, 8000);
+        };
+        if (!await go('#/settings', 'settings')) return { ok: false, reason: 'ayarlar sayfası açılmadı' };
+        if (!await wait(() => document.querySelectorAll('[data-settings-card]').length === 14 && Boolean(input()))) return { ok: false, reason: 'ayar kartları çizilmedi: ' + document.querySelectorAll('[data-settings-card]').length };
+        const initial = snap();
+        setValue(input(), 'reklam');
+        if (!await wait(() => hidden() === 13 && card('adblock')?.getAttribute('data-settings-hidden') === '0')) return { ok: false, reason: 'reklam araması yalnızca reklam kartını bırakmadı: ' + hidden() };
+        const adOnly = snap();
+        setValue(input(), 'zzzznomatch');
+        if (!await wait(() => hidden() === 14 && Boolean(document.querySelector('[data-settings-empty]')))) return { ok: false, reason: 'eşleşmeyen aramada boş durum çizilmedi' };
+        const none = snap();
+        document.querySelector('[data-settings-search-clear]')?.click();
+        if (!await wait(() => input()?.value === '' && hidden() === 0 && !document.querySelector('[data-settings-empty]'))) return { ok: false, reason: 'temizle düğmesi aramayı sıfırlamadı' };
+        const cleared = snap();
+        setValue(input(), 'reklam');
+        if (!await wait(() => hidden() === 13)) return { ok: false, reason: 'ikinci arama karta daralmadı' };
+        input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        if (!await wait(() => input()?.value === '' && hidden() === 0 && !document.querySelector('[data-settings-empty]'))) return { ok: false, reason: 'Escape aramayı temizlemedi' };
+        const afterEsc = snap();
+        if (!await go('#/hub', 'hub')) return { ok: false, reason: 'hub sayfasına dönülemedi' };
+        await sleep(250);
+        return { ok: true, initial, adOnly, none, cleared, afterEsc };
+      })()`);
+      assert.ok(result?.ok, `ayarlar araması doğrulanamadı: ${JSON.stringify(result)}`);
+      assert.equal(result.initial.hidden, 0, 'başlangıçta gizli kart var');
+      assert.equal(result.initial.count, countText(14), 'başlangıç sayacı tüm kartları göstermiyor');
+      assert.equal(result.initial.empty, false, 'başlangıçta boş durum çizildi');
+      assert.equal(result.initial.clear, false, 'boş aramada temizle düğmesi göründü');
+      assert.equal(result.adOnly.hidden, 13, 'reklam araması on üç kartı gizlemedi');
+      assert.equal(result.adOnly.adHidden, '0', 'reklam kartı açık kalmalıydı');
+      assert.equal(result.adOnly.aboutHidden, '1', 'hakkında kartı gizlenmedi');
+      assert.equal(result.adOnly.count, countText(1), 'reklam aramasının sayacı 1/14 değil');
+      assert.equal(result.adOnly.clear, true, 'aramada temizle düğmesi çıkmadı');
+      assert.equal(result.adOnly.empty, false, 'reklam aramasında boş durum çizildi');
+      assert.equal(result.none.hidden, 14, 'eşleşmeyen aramada bütün kartlar gizlenmedi');
+      assert.equal(result.none.count, countText(0), 'eşleşmeyen arama sayacı 0/14 değil');
+      assert.equal(result.none.empty, true, 'eşleşmeyen aramada boş durum çizilmedi');
+      assert.equal(result.cleared.hidden, 0, 'temizle düğmesi kartları geri getirmedi');
+      assert.equal(result.cleared.count, countText(14), 'temizle sonrası sayaç 14/14 değil');
+      assert.equal(result.cleared.empty, false, 'temizle sonrası boş durum kaldı');
+      assert.equal(result.cleared.clear, false, 'temizle sonrası temizle düğmesi kaldı');
+      assert.equal(result.cleared.value, '', 'temizle sonrası arama kutusu boş değil');
+      assert.equal(result.afterEsc.hidden, 0, 'Escape kartları geri getirmedi');
+      assert.equal(result.afterEsc.count, countText(14), 'Escape sonrası sayaç 14/14 değil');
+      assert.equal(result.afterEsc.value, '', 'Escape sonrası arama kutusu boş değil');
+      assert.equal(result.afterEsc.clear, false, 'Escape sonrası temizle düğmesi kaldı');
+    });
+
+    /* 1.3.0: F1 kısayol penceresi. Hub sayfasındayken F1 ile açılır, üç grupta on dokuz satır
+       çizer, overlay sayacına "dialog" yazar ve Escape ile kapanır. */
+    await check('shell: F1 opens the shortcuts dialog with every bound group', async () => {
+      const result = await probe(`(async () => {
+        const wait = async (fn, ms = 9000) => {
+          const end = Date.now() + ms;
+          while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+          return false;
+        };
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const go = async (hash, view) => {
+          location.hash = hash;
+          return wait(() => {
+            const views = document.querySelectorAll('[data-view]');
+            return views.length === 1 && views[0].getAttribute('data-view') === view;
+          }, 8000);
+        };
+        const dialog = () => document.querySelector('[data-shortcuts-dialog]');
+        const overlays = () => (document.documentElement.dataset.overlays ?? '').trim();
+        if (!await go('#/hub', 'hub')) return { ok: false, reason: 'hub sayfası açılmadı' };
+        if (!await wait(() => Boolean(document.querySelector('[data-hub-view]')))) return { ok: false, reason: 'hub görünümü çizilmedi' };
+        if (dialog()) return { ok: false, reason: 'pencere kendiliğinden açık' };
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F1', bubbles: true, cancelable: true }));
+        if (!await wait(() => Boolean(dialog()))) return { ok: false, reason: 'F1 pencereyi açmadı' };
+        if (!await wait(() => document.querySelectorAll('[data-shortcut-dialog]').length >= 19)) return { ok: false, reason: 'kısayol satırları eksik: ' + document.querySelectorAll('[data-shortcut-dialog]').length };
+        await wait(() => overlays().includes('dialog:1'), 3000);
+        const overlaysOpen = overlays();
+        const groups = [...document.querySelectorAll('[data-shortcuts-group]')].map((el) => el.getAttribute('data-shortcuts-group'));
+        const keys = [...document.querySelectorAll('[data-shortcut-dialog]')].map((el) => el.getAttribute('data-shortcut-dialog'));
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        if (!await wait(() => !dialog(), 3000)) return { ok: false, reason: 'Escape pencereyi kapatmadı' };
+        await sleep(300);
+        const overlaysClosed = overlays();
+        if (!await go('#/hub', 'hub')) return { ok: false, reason: 'hub sayfasına dönülemedi' };
+        await sleep(250);
+        return { ok: true, groups, keys, overlaysOpen, overlaysClosed };
+      })()`);
+      assert.ok(result?.ok, `kısayol penceresi doğrulanamadı: ${JSON.stringify(result)}`);
+      assert.deepEqual(result.groups, ['general', 'browser', 'hub'], 'kısayol grupları eksik ya da sırasız');
+      assert.equal(result.keys.length, 19, 'kısayol satırı sayısı on dokuz değil');
+      for (const key of ['F1', 'Ctrl K', 'Ctrl T', 'Ctrl W', 'Ctrl Shift T', 'Ctrl H', 'Ctrl F', 'Ctrl Shift D']) {
+        assert.ok(result.keys.includes(key), `kısayol satırı yok: ${key}`);
+      }
+      assert.ok(result.overlaysOpen.split(' ').includes('dialog:1'), `açık pencere overlay sayacına yazılmadı: ${result.overlaysOpen || 'yok'}`);
+      assert.ok(result.overlaysClosed.startsWith('0'), `kapanan pencere overlay sayacından düşmedi: ${result.overlaysClosed || 'yok'}`);
+    });
+
+    /* 1.3.0: reklam listesi yenileme. Ayarlardan içe aktarılan liste kartta görünür; dosya diskten
+       silinip "Yenile"ye basılınca satır eksik işaretlenir ama liste ayarlardan düşmez. */
+    await check('settings: adblock refresh flags a missing imported list in the card', async () => {
+      const before = JSON.parse(JSON.stringify(store.get().adBlock ?? {}));
+      const uiRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'novus-adrefresh-ui-'));
+      const listFile = path.join(uiRoot, 'ui-list.txt');
+      fs.writeFileSync(listFile, '||ui.novus-adrefresh.invalid^\n', 'utf8');
+      try {
+        store.update((doc) => {
+          doc.adBlock = { ...(before && typeof before === 'object' ? before : {}), enabled: true, custom: [], lists: [], allowlist: [] };
+        });
+        adblock.reload();
+        const imported = adblock.importList(listFile);
+        assert.ok(imported?.ok, `liste içe aktarılamadı: ${JSON.stringify(imported)}`);
+        assert.equal(adblock.status().listFiles.length, 1, 'içe aktarılan liste durumda görünmüyor');
+        const first = await probe(`(async () => {
+          const wait = async (fn, ms = 9000) => {
+            const end = Date.now() + ms;
+            while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+            return false;
+          };
+          const go = async (hash, view) => {
+            location.hash = hash;
+            return wait(() => {
+              const views = document.querySelectorAll('[data-view]');
+              return views.length === 1 && views[0].getAttribute('data-view') === view;
+            }, 8000);
+          };
+          const chip = () => document.querySelector('[data-adblock-list="ui-list.txt"]');
+          if (!await go('#/settings', 'settings')) return { ok: false, reason: 'ayarlar sayfası açılmadı' };
+          if (!await wait(() => Boolean(document.querySelector('[data-adblock-card]')))) return { ok: false, reason: 'reklam kartı çizilmedi' };
+          if (!await wait(() => Boolean(chip()), 8000)) return { ok: false, reason: 'liste etiketi kartta yok' };
+          return {
+            ok: true,
+            hasRefresh: Boolean(document.querySelector('[data-adblock-refresh]')),
+            missingBefore: chip().getAttribute('data-adblock-list-missing') ?? '',
+          };
+        })()`);
+        assert.ok(first?.ok, `reklam kartı doğrulanamadı: ${JSON.stringify(first)}`);
+        assert.equal(first.hasRefresh, true, 'yenile düğmesi liste varken çizilmedi');
+        assert.equal(first.missingBefore, '0', 'dosya yerindeyken liste eksik işaretli');
+        fs.rmSync(listFile, { force: true });
+        const second = await probe(`(async () => {
+          const wait = async (fn, ms = 9000) => {
+            const end = Date.now() + ms;
+            while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+            return false;
+          };
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          const chip = () => document.querySelector('[data-adblock-list="ui-list.txt"]');
+          const go = async (hash, view) => {
+            location.hash = hash;
+            return wait(() => {
+              const views = document.querySelectorAll('[data-view]');
+              return views.length === 1 && views[0].getAttribute('data-view') === view;
+            }, 8000);
+          };
+          const btn = document.querySelector('[data-adblock-refresh]');
+          if (!btn) return { ok: false, reason: 'yenile düğmesi yok' };
+          btn.click();
+          if (!await wait(() => chip()?.getAttribute('data-adblock-list-missing') === '1', 8000)) {
+            return { ok: false, reason: 'eksik dosya işaretlenmedi: ' + (chip()?.getAttribute('data-adblock-list-missing') ?? 'etiket yok') };
+          }
+          const missingAfter = chip().getAttribute('data-adblock-list-missing') ?? '';
+          if (!await go('#/hub', 'hub')) return { ok: false, reason: 'hub sayfasına dönülemedi' };
+          await sleep(250);
+          return { ok: true, missingAfter };
+        })()`);
+        assert.ok(second?.ok, `liste yenileme arayüzden doğrulanamadı: ${JSON.stringify(second)}`);
+        assert.equal(second.missingAfter, '1', 'silinen liste eksik işaretlenmedi');
+        assert.equal(adblock.status().listFiles.length, 1, 'eksik liste ayarlardan sessizce düştü');
+        assert.deepEqual(adblock.status().listFiles, [listFile], 'eksik liste yolu ayarlarda kalmadı');
+      } finally {
+        store.update((doc) => {
+          doc.adBlock = before && typeof before === 'object' ? before : {};
+        });
+        adblock.reload();
+        await probe(`(async () => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          location.hash = '#/hub';
+          await new Promise((r) => setTimeout(r, 300));
+          return true;
+        })()`);
+        fs.rmSync(uiRoot, { recursive: true, force: true });
+      }
+    });
+
+    /* 1.3.0: onar sayfasında kurulu uygulamalar kartı. Kayıt defteri taraması satırları çizer;
+       kaldırılabilir satırın düğmesi açıktır ama onay diyaloğu kapalı kalır. Üstteki güvenlik
+       kartında Defender düğmesi boşta ve basılabilir durur (kendiliğinden taranmaz). */
+    await check('repair: installed apps card lists rows and the defender card stays idle', async () => {
+      const result = await probe(`(async () => {
+        const wait = async (fn, ms = 9000) => {
+          const end = Date.now() + ms;
+          while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+          return false;
+        };
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const go = async (hash, view) => {
+          location.hash = hash;
+          return wait(() => {
+            const views = document.querySelectorAll('[data-view]');
+            return views.length === 1 && views[0].getAttribute('data-view') === view;
+          }, 8000);
+        };
+        if (!await go('#/repair', 'repair')) return { ok: false, reason: 'onar sayfası açılmadı' };
+        if (!await wait(() => Boolean(document.querySelector('[data-installed-list]')))) return { ok: false, reason: 'kurulu uygulamalar kartı çizilmedi' };
+        const card = document.querySelector('[data-installed-list]');
+        if (!await wait(() => document.querySelectorAll('[data-installed-row]').length >= 1, 40000)) {
+          return { ok: false, reason: 'kurulu uygulama satırı gelmedi: ' + (card?.innerText ?? '').slice(0, 160) };
+        }
+        const rows = [...document.querySelectorAll('[data-installed-row]')];
+        const names = rows.map((el) => el.getAttribute('data-installed-name') ?? '');
+        const killables = [...document.querySelectorAll('[data-installed-uninstall]')];
+        const refresh = document.querySelector('[data-installed-refresh]');
+        const def = document.querySelector('[data-security-defender]');
+        const scan = def?.querySelector('[data-security-defender-scan]') ?? null;
+        const snap = {
+          rows: rows.length,
+          namesOk: names.length === rows.length && names.every((name) => name.trim().length > 0),
+          count: Boolean(document.querySelector('[data-installed-count]')),
+          note: (document.querySelector('[data-installed-note]')?.textContent ?? '').trim().length,
+          uninstallBtns: killables.length,
+          uninstallable: killables.filter((el) => el.disabled === false).length,
+          dialog: document.querySelectorAll('[data-installed-dialog]').length,
+          refreshEnabled: refresh ? refresh.disabled === false : false,
+          card: Boolean(document.querySelector('[data-security-card]')),
+          defenderState: def?.getAttribute('data-security-defender-state') ?? '',
+          scanBtn: Boolean(scan),
+          scanEnabled: scan ? scan.disabled === false : false,
+        };
+        if (!await go('#/hub', 'hub')) return { ok: false, reason: 'hub sayfasına dönülemedi' };
+        await sleep(250);
+        return { ok: true, ...snap };
+      })()`);
+      assert.ok(result?.ok, `kurulu uygulamalar kartı doğrulanamadı: ${JSON.stringify(result)}`);
+      assert.ok(result.rows >= 1, 'kurulu uygulama satırı yok');
+      assert.equal(result.namesOk, true, 'satır adları boş');
+      assert.equal(result.count, true, 'kurulu uygulama sayacı yok');
+      assert.ok(result.note > 0, 'liste altı notu boş');
+      assert.ok(result.uninstallBtns >= 1, 'kaldırma düğmesi çizilmedi');
+      assert.ok(result.uninstallable >= 1, 'hiçbir satır kaldırılabilir değil');
+      assert.equal(result.dialog, 0, 'onay diyaloğu kendiliğinden açık');
+      assert.equal(result.refreshEnabled, true, 'yenile düğmesi tarama bittikten sonra da kapalı');
+      assert.equal(result.card, true, 'güvenlik kartı yok');
+      assert.equal(result.defenderState, 'idle', 'Defender kartı boşta değil');
+      assert.equal(result.scanBtn, true, 'Defender hızlı tarama düğmesi yok');
+      assert.equal(result.scanEnabled, true, 'Defender hızlı tarama düğmesi kapalı');
+    });
+
+    /* 1.3.0: bağlantı noktaları kartı. Canlı soket listesi satırları çizer; durumlar yalnızca
+       listen/established olur, port ve pid sayısaldır, kapatma düğmeleri çizilir ama diyalog kapalıdır. */
+    await check('boost: ports card lists live sockets with guarded kill buttons', async () => {
+      const result = await probe(`(async () => {
+        const wait = async (fn, ms = 9000) => {
+          const end = Date.now() + ms;
+          while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
+          return false;
+        };
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const go = async (hash, view) => {
+          location.hash = hash;
+          return wait(() => {
+            const views = document.querySelectorAll('[data-view]');
+            return views.length === 1 && views[0].getAttribute('data-view') === view;
+          }, 8000);
+        };
+        if (!await go('#/boost', 'boost')) return { ok: false, reason: 'performans sayfası açılmadı' };
+        if (!await wait(() => Boolean(document.querySelector('[data-ports-card]')))) return { ok: false, reason: 'bağlantı kartı çizilmedi' };
+        const card = document.querySelector('[data-ports-card]');
+        if (!await wait(() => document.querySelectorAll('[data-ports-row]').length >= 1, 40000)) {
+          return { ok: false, reason: 'bağlantı satırı gelmedi: ' + (card?.innerText ?? '').slice(0, 160) };
+        }
+        const rows = [...document.querySelectorAll('[data-ports-row]')];
+        const states = rows.map((el) => el.getAttribute('data-ports-state') ?? '');
+        const portsOk = rows.every((el) => {
+          const value = Number(el.getAttribute('data-ports-port'));
+          return Number.isInteger(value) && value >= 0 && value <= 65535;
+        });
+        const pidsOk = rows.every((el) => {
+          const value = Number(el.getAttribute('data-ports-pid'));
+          return Number.isInteger(value) && value >= 0;
+        });
+        const refresh = document.querySelector('[data-ports-refresh]');
+        const snap = {
+          rows: rows.length,
+          states,
+          portsOk,
+          pidsOk,
+          count: Boolean(document.querySelector('[data-ports-count]')),
+          note: (document.querySelector('[data-ports-note]')?.textContent ?? '').trim().length,
+          error: Boolean(document.querySelector('[data-ports-error]')),
+          refreshEnabled: refresh ? refresh.disabled === false : false,
+          dialog: document.querySelectorAll('[data-ports-dialog]').length,
+          killBtns: document.querySelectorAll('[data-ports-kill]').length,
+        };
+        if (!await go('#/hub', 'hub')) return { ok: false, reason: 'hub sayfasına dönülemedi' };
+        await sleep(250);
+        return { ok: true, ...snap };
+      })()`);
+      assert.ok(result?.ok, `bağlantı noktaları kartı doğrulanamadı: ${JSON.stringify(result)}`);
+      assert.ok(result.rows >= 1, 'bağlantı satırı yok');
+      assert.ok(result.states.every((state) => state === 'listen' || state === 'established'), `beklenmeyen soket durumu: ${JSON.stringify(result.states)}`);
+      assert.equal(result.portsOk, true, 'satır portu sayısal değil');
+      assert.equal(result.pidsOk, true, 'satır pid değeri sayısal değil');
+      assert.equal(result.count, true, 'bağlantı sayacı yok');
+      assert.ok(result.note > 0, 'liste altı notu boş');
+      assert.equal(result.error, false, 'kart hata metni çizdi');
+      assert.equal(result.refreshEnabled, true, 'yenile düğmesi tarama bittikten sonra da kapalı');
+      assert.equal(result.dialog, 0, 'kapatma onayı kendiliğinden açık');
+      assert.ok(result.killBtns >= 1, 'kapatma düğmesi çizilmedi');
     });
   }
 

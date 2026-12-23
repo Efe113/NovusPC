@@ -20,11 +20,15 @@ function buildStub() {
     links: namespace(['add', 'update', 'remove', 'favorite', 'reorder', 'open', 'openIn', 'groups']),
     search: namespace(['run', 'preview']),
     engines: namespace(['reset', 'upsert', 'remove']),
-    tabs: Object.assign(namespace(['create', 'activate', 'duplicate', 'reorder', 'close', 'setPinned', 'setMuted', 'navigate', 'back', 'forward', 'reload', 'stop', 'zoom', 'setBounds', 'detach', 'reattach', 'list', 'clearSession', 'sendToBrowser', 'detachToWindow', 'reattachToMain', 'toggleDetach', 'find', 'stopFind']), {
+    tabs: Object.assign(namespace(['create', 'activate', 'duplicate', 'reorder', 'close', 'setPinned', 'setMuted', 'sleepTab', 'navigate', 'back', 'forward', 'reload', 'stop', 'zoom', 'setBounds', 'detach', 'reattach', 'list', 'clearSession', 'sendToBrowser', 'detachToWindow', 'reattachToMain', 'toggleDetach', 'find', 'stopFind', 'reopenClosed']), {
       onChanged: () => () => {},
       onError: () => () => {},
       onFound: () => () => {},
     }),
+    /* Göz atma geçmişi (1.3.0). Köprü yoksa `list` reddedilir ve panel boş kalır. */
+    history: namespace(['list', 'remove', 'clear']),
+    /* Çalışma alanları (1.3.0). Köprü yoksa `list` reddedilir ve panel boş kalır. */
+    workspaces: namespace(['list', 'save', 'apply', 'remove']),
     boost: namespace(['junk', 'startup', 'stats', 'readout', 'panel']),
     /* Onar sayfası (1.1.0). A rejected `list` is enough for the stub: the page falls back to the
        catalogue shape it renders empty, so a missing bridge never takes the shell down. */
@@ -32,9 +36,15 @@ function buildStub() {
     /* Güvenlik taraması (1.1.0). Köprü yoksa kart `status` reddedilince kendi boş biçimini kullanır;
        tek gereken şey tarama düğmesinin hata mesajıyla durmasıdır. */
     security: Object.assign(namespace(['layers', 'status', 'scan', 'history', 'clearHistory', 'ignore', 'unignore', 'clearIgnored', 'importHashes', 'clearHashes']), { onProgress: () => () => {} }),
+    /* Defender hızlı tarama (1.3.0). Köprü yoksa `quickScan` reddedilir ve düğme hata toast'ı gösterir. */
+    defender: namespace(['quickScan']),
     startup: namespace(['list', 'toggle']),
     procs: namespace(['list', 'priority', 'kill', 'setToggle']),
     apps: namespace(['scan', 'open', 'games']),
+    /* Kurulu uygulamalar (1.3.0). Köprü yoksa `list` reddedilir ve kart boş kalır. */
+    installed: namespace(['list', 'uninstall']),
+    /* Bağlantı noktaları (1.3.0). Köprü yoksa `list` reddedilir ve kart boş kalır. */
+    ports: namespace(['list']),
     /* Disk haritası (1.1.0). Without a bridge the page keeps the drive list from the data snapshot and
        every analysis card shows its own "run it again" error, so nothing needs to succeed. */
     disk: Object.assign(namespace(['drives', 'scan', 'pick', 'health', 'types', 'largest', 'duplicates', 'empty', 'recent', 'hogs', 'users', 'snapshots', 'diff', 'clearSnapshots', 'export']), { onProgress: () => () => {} }),
@@ -47,7 +57,7 @@ function buildStub() {
     report: namespace(['export', 'auto']),
     /* Reklam engelleyici (1.1.0). A rejected `status` is enough here: the card falls back to the
        counters that already came with the data snapshot, so it still paints without a bridge. */
-    adblock: namespace(['status', 'top', 'setEnabled', 'reset', 'addRule', 'removeRule', 'importList', 'removeList', 'test', 'allowHost', 'unallowHost']),
+    adblock: namespace(['status', 'top', 'setEnabled', 'reset', 'addRule', 'removeRule', 'importList', 'removeList', 'refreshLists', 'test', 'allowHost', 'unallowHost']),
     /* Ses yükseltici (1.1.0). `status` is enough to fail for the stub: both surfaces fall back to the
        levels that came with the data snapshot, so the toolbar and the card still paint without a bridge. */
     audio: namespace(['status', 'setEnabled', 'setMaster', 'setTab', 'resetTab', 'resetAll', 'forgetHost', 'read', 'recheck']),

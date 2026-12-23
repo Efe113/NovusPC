@@ -80,6 +80,12 @@ const OVERLAYS = {
   // 1.2.0: the downloads panel over the browser page; the harness seeds a few history rows in
   // memory and opens the panel through the real toolbar button.
   downloads: { route: 'browser', ui: ['--ui=downloads'], set: [] },
+  // 1.3.0: the F1 shortcuts dialog over the hub, the settings search narrowed to the adblock card,
+  // the installed apps list on Onar and the ports card on Boost (both wait for their live scan).
+  shortcuts: { route: 'hub', ui: ['--ui=shortcuts'], set: [] },
+  setsearch: { route: 'settings', ui: ['--ui=setsearch'], set: [] },
+  installed: { route: 'repair', ui: ['--ui=installed'], set: [] },
+  ports: { route: 'boost', ui: ['--ui=ports'], set: [] },
 };
 // 'tabs' is not a route either: it shoots the browser page once per tab structure,
 // so the five layouts can be reviewed side by side.

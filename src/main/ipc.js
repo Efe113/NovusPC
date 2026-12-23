@@ -13,6 +13,9 @@ const cleaner = require('./cleaner');
 const startup = require('./startup');
 const procs = require('./procs');
 const apps = require('./apps');
+const installed = require('./installed');
+const ports = require('./ports');
+const defender = require('./defender');
 const disk = require('./disk');
 const gpu = require('./gpu');
 const profiles = require('./profiles');
@@ -23,6 +26,8 @@ const backup = require('./backup');
 const adblock = require('./adblock');
 const audio = require('./audio');
 const downloads = require('./downloads');
+const history = require('./history');
+const workspaces = require('./workspaces');
 const repair = require('./repair');
 const security = require('./security');
 const report = require('./report');
@@ -259,6 +264,8 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, setWindowFullScreen, 
   /* Sabit sekme + sekme başına sessize alma (1.2.0). */
   ipcMain.handle('tabs:setPinned', (_event, { id, pinned }) => getTabs()?.setPinned(id, pinned) ?? { ok: false });
   ipcMain.handle('tabs:setMuted', (_event, { id, muted }) => getTabs()?.setMuted(id, muted) ?? { ok: false });
+  /* Uyuyan sekmeler (1.3.0): tab menüsündeki elle uyutma; otomatik uyku tabs.js'teki zamanlayıcıda. */
+  ipcMain.handle('tabs:sleep', (_event, { id } = {}) => getTabs()?.sleepTab(id ?? null) ?? { ok: false });
   ipcMain.handle('tabs:navigate', (_event, { id, url }) => getTabs()?.navigate(opener.normalizeUrl(url) || url, id));
   ipcMain.handle('tabs:back', () => getTabs()?.back());
   ipcMain.handle('tabs:forward', () => getTabs()?.forward());
@@ -272,6 +279,25 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, setWindowFullScreen, 
   ipcMain.handle('tabs:detach', () => getTabs()?.detach());
   ipcMain.handle('tabs:reattach', () => getTabs()?.reattach());
   ipcMain.handle('tabs:list', () => getTabs()?.snapshot() ?? { tabs: [], activeId: null });
+  /* Geçmiş (1.3.0): göz atma geçmişi; `query` süzgeci ana süreçte uygulanır. */
+  ipcMain.handle('history:list', (_event, { query } = {}) => history.list(query));
+  ipcMain.handle('history:remove', (_event, { id } = {}) => history.remove(id));
+  ipcMain.handle('history:clear', () => history.clear());
+  /* Çalışma alanları (1.3.0): adlandırılmış sekme kümeleri. Kaydet açık şeridi küme olarak saklar;
+     uygulama sekme yöneticisine iner (replace şeridi yeniler, append sona ekler). */
+  ipcMain.handle('workspaces:list', () => workspaces.list());
+  ipcMain.handle('workspaces:save', (_event, { name } = {}) => workspaces.save(name, getTabs()?.sessionSnapshot()?.tabs ?? []));
+  ipcMain.handle('workspaces:apply', (_event, { id, mode } = {}) => {
+    const ws = workspaces.get(id);
+    if (!ws) return { error: lang.t('ws.missing') };
+    const tabs = getTabs();
+    if (!tabs) return { error: lang.t('ws.notReady') };
+    const res = tabs.applyWorkspace(ws.tabs, mode === 'append' ? 'append' : 'replace');
+    return res?.error ? res : { ...res, id: ws.id, name: ws.name };
+  });
+  ipcMain.handle('workspaces:remove', (_event, { id } = {}) => workspaces.remove(id));
+  /* Ctrl+Shift+T (1.3.0): kapanan sekme yığınından en sonuncusunu geri açar. */
+  ipcMain.handle('tabs:reopenClosed', () => getTabs()?.reopenClosed() ?? { error: 'Sekme sistemi hazır değil', closed: 0 });
   /* Session (1.0.0): "Kaydı temizle" empties the saved strip without touching what is open now. */
   ipcMain.handle('tabs:clearSession', () => getTabs()?.clearSession() ?? { ok: false });
   ipcMain.handle('tabs:duplicate', (_event, { id } = {}) => getTabs()?.duplicate(id) ?? null);
@@ -306,6 +332,15 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, setWindowFullScreen, 
   ipcMain.handle('apps:scan', (_event, { force } = {}) => apps.scanApps({ force: Boolean(force) }));
   ipcMain.handle('apps:open', (_event, { id }) => apps.openApp({ id }));
   ipcMain.handle('apps:games', () => apps.listGames());
+  /* Kurulu uygulamalar (1.3.0): kayıt defteri Uninstall kökleri; kaldırma onay bayrağı ister. */
+  ipcMain.handle('installed:list', (_event, { force } = {}) => installed.list({ force: Boolean(force) }));
+  ipcMain.handle('installed:uninstall', (_event, { id, confirm } = {}) => installed.uninstall({ id, confirm }));
+  /* Bağlantı noktaları (1.3.0): yalnızca okuma; kapatma mevcut `procs:kill` onay kapısından geçer.
+     `ownPid` ve `critical` listesi, düğmeyi baştan kilitlemek için yanıta eklenir. */
+  ipcMain.handle('ports:list', async () => {
+    const res = await ports.listConnections();
+    return { ...res, ownPid: process.pid, critical: [...procs.CRITICAL] };
+  });
 
   // ------------------------------------------------- disk map (0.6.0 / 0.7.0)
   ipcMain.handle('disk:drives', () => disk.listDrives());
@@ -507,6 +542,8 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, setWindowFullScreen, 
   ipcMain.handle('adblock:addRule', (_event, { rule } = {}) => adblock.addRule(rule));
   ipcMain.handle('adblock:removeRule', (_event, { rule } = {}) => adblock.removeRule(rule));
   ipcMain.handle('adblock:removeList', (_event, { file } = {}) => adblock.removeList(file));
+  /* Listeleri yenile (1.3.0): yalnızca kullanıcının içe aktardığı dosyalar diskten okunur, indirme yok. */
+  ipcMain.handle('adblock:refreshLists', () => adblock.refreshLists());
   /* Reklam engelleyici 2.0 (1.2.0): site başına izin listesi. Tarayıcı araç çubuğundaki kalkan
      etkin sitenin alan adını buraya gönderir; yanıt taze `status()` içerir. */
   ipcMain.handle('adblock:allowHost', (_event, { host } = {}) => adblock.allowHost(host));
@@ -579,6 +616,8 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, setWindowFullScreen, 
   ipcMain.handle('security:clearIgnored', () => security.clearIgnored());
   ipcMain.handle('security:importHashes', (_event, { text } = {}) => security.importHashes(text));
   ipcMain.handle('security:clearHashes', () => security.clearHashes());
+  /* Defender hızlı tarama (1.3.0): güvenlik kartındaki düğme; sonuç `securityLog` kuyruğuna yazılır. */
+  ipcMain.handle('defender:quickScan', (_event, { confirm } = {}) => defender.quickScan({ confirm }));
 
   // ------------------------------------------------- window / fullscreen (0.7.0)
   ipcMain.handle('window:fullscreen', (_event, { on } = {}) => {

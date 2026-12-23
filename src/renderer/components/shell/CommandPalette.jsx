@@ -47,6 +47,8 @@ export default function CommandPalette({ open, onOpenChange }) {
   const { submit } = useOmniSubmit();
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
+  /* Çalışma alanları (1.3.0): palet açılınca taze liste okunur. */
+  const [workspaces, setWorkspaces] = useState([]);
   const listRef = useRef(null);
   const itemRefs = useRef(new Map());
 
@@ -54,6 +56,7 @@ export default function CommandPalette({ open, onOpenChange }) {
     if (open) {
       setQuery('');
       setCursor(0);
+      api.workspaces.list().then((res) => setWorkspaces(res?.items ?? [])).catch(() => {});
     }
   }, [open]);
 
@@ -227,6 +230,15 @@ export default function CommandPalette({ open, onOpenChange }) {
         icon: 'sliders',
         run: () => navigate('settings'),
       },
+      {
+        id: 'shortcuts',
+        group: t('palette.group.actions'),
+        label: t('palette.action.shortcuts'),
+        hint: t('palette.action.shortcutsHint'),
+        icon: 'key',
+        keys: 'F1',
+        run: () => emit(EVENTS.shortcuts),
+      },
       // One entry per tab structure, so "sekme dikey yap" finds the right one.
       ...TAB_LAYOUTS.map((layout, index) => ({
         id: `tab-layout-${layout.id}`,
@@ -252,8 +264,28 @@ export default function CommandPalette({ open, onOpenChange }) {
       run: () => openLink(link),
     }));
 
-    return [...routeItems, ...actions, ...linkItems];
-  }, [navigate, browsers.length, stream, settings, links, data, refreshBrowsers, refreshStream, launchStream, openLink, setSettings, t]);
+    /* Çalışma alanları (1.3.0): kayıtlı her küme paletten tek adımda açılır. */
+    const workspaceItems = (workspaces ?? []).map((ws) => ({
+      id: `ws-${ws.id}`,
+      group: t('palette.group.workspaces'),
+      label: t('palette.action.workspaceOpen', { name: ws.name }),
+      hint: t('ws.tabs', { count: ws.tabs?.length ?? 0 }),
+      icon: 'layers',
+      run: async () => {
+        const res = await api.workspaces.apply(ws.id, 'replace');
+        if (res?.error) {
+          toast.error(res.error);
+          return;
+        }
+        navigate('browser');
+        const skipped = Number(res?.skipped) || 0;
+        if (skipped > 0) toast.success(t('ws.applied', { count: res?.added ?? 0 }), { description: t('ws.skipped', { count: skipped }) });
+        else toast.success(t('ws.applied', { count: res?.added ?? 0 }));
+      },
+    }));
+
+    return [...routeItems, ...actions, ...workspaceItems, ...linkItems];
+  }, [navigate, browsers.length, stream, settings, links, data, workspaces, refreshBrowsers, refreshStream, launchStream, openLink, setSettings, t]);
 
   const byId = useMemo(() => new Map(commands.map((cmd) => [cmd.id, cmd])), [commands]);
 

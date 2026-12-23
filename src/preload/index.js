@@ -57,6 +57,8 @@ const bridge = {
     /* 1.2.0: sabit sekme (şeridin solunda, kazayla kapanmaz) ve sekme başına sessize alma. */
     setPinned: (id, pinned) => ipcRenderer.invoke('tabs:setPinned', { id, pinned }),
     setMuted: (id, muted) => ipcRenderer.invoke('tabs:setMuted', { id, muted }),
+    /* 1.3.0: boşta kalan ya da elle seçilen arka plan sekmesini uyutur. */
+    sleepTab: (id) => ipcRenderer.invoke('tabs:sleep', { id }),
     navigate: (url, id) => ipcRenderer.invoke('tabs:navigate', { url, id }),
     back: () => ipcRenderer.invoke('tabs:back'),
     forward: () => ipcRenderer.invoke('tabs:forward'),
@@ -80,9 +82,26 @@ const bridge = {
        eşleşme sayısı `onFound` olayından gelir. */
     find: (id, text, options) => ipcRenderer.invoke('tabs:find', { id, text, options }),
     stopFind: (action) => ipcRenderer.invoke('tabs:stopFind', { action }),
+    /* 1.3.0: Ctrl+Shift+T son kapanan sekmeyi geri açar. */
+    reopenClosed: () => ipcRenderer.invoke('tabs:reopenClosed'),
     onFound: on('tabs:found'),
     onChanged: on('tabs:changed'),
     onError: on('tabs:error'),
+  },
+
+  /** Göz atma geçmişi (1.3.0): kayıtları süzerek listele, tek satırı kaldır, hepsini sil. */
+  history: {
+    list: (query) => ipcRenderer.invoke('history:list', { query }),
+    remove: (id) => ipcRenderer.invoke('history:remove', { id }),
+    clear: () => ipcRenderer.invoke('history:clear'),
+  },
+
+  /** Çalışma alanları (1.3.0): adlandırılmış sekme kümelerini listele, kaydet, uygula, sil. */
+  workspaces: {
+    list: () => ipcRenderer.invoke('workspaces:list'),
+    save: (name) => ipcRenderer.invoke('workspaces:save', { name }),
+    apply: (id, mode) => ipcRenderer.invoke('workspaces:apply', { id, mode }),
+    remove: (id) => ipcRenderer.invoke('workspaces:remove', { id }),
   },
 
   boost: {
@@ -122,6 +141,11 @@ const bridge = {
     onProgress: on('security:progress'),
   },
 
+  /** Defender hızlı tarama (1.3.0): güvenlik kartındaki düğme; sonuç tarama geçmişine düşer. */
+  defender: {
+    quickScan: (confirm) => ipcRenderer.invoke('defender:quickScan', { confirm }),
+  },
+
   /** Başlangıç yöneticisi: listele, devre dışı bırak / geri aç (yedekli). */
   startup: {
     list: () => ipcRenderer.invoke('startup:list'),
@@ -141,6 +165,17 @@ const bridge = {
     scan: (force = false) => ipcRenderer.invoke('apps:scan', { force: Boolean(force) }),
     open: (id) => ipcRenderer.invoke('apps:open', { id }),
     games: () => ipcRenderer.invoke('apps:games'),
+  },
+
+  /** Kurulu uygulamalar (1.3.0): kayıt defteri Uninstall listesi ve onaylı kaldırma. */
+  installed: {
+    list: (force = false) => ipcRenderer.invoke('installed:list', { force: Boolean(force) }),
+    uninstall: (id, confirm) => ipcRenderer.invoke('installed:uninstall', { id, confirm }),
+  },
+
+  /** Açık bağlantı noktaları (1.3.0): dinlenen ve kurulu TCP/UDP uçları. Süreç kapatma `procs.kill` ile. */
+  ports: {
+    list: () => ipcRenderer.invoke('ports:list'),
   },
 
   /** Disk alanı haritası (0.6.0) — 1.1.0'da yeniden tasarlandı: akışlı tarama, on yeni analiz,
@@ -217,6 +252,7 @@ const bridge = {
     removeRule: (rule) => ipcRenderer.invoke('adblock:removeRule', { rule }),
     importList: (file) => ipcRenderer.invoke('adblock:importList', { file }),
     removeList: (file) => ipcRenderer.invoke('adblock:removeList', { file }),
+    refreshLists: () => ipcRenderer.invoke('adblock:refreshLists'),
     test: (url, pageUrl) => ipcRenderer.invoke('adblock:test', { url, pageUrl }),
     /* Reklam engelleyici 2.0 (1.2.0): site başına izin listesi; tarayıcı araç çubuğu kullanır. */
     allowHost: (host) => ipcRenderer.invoke('adblock:allowHost', { host }),
