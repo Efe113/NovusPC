@@ -28,6 +28,9 @@ const audio = require('./audio');
 const downloads = require('./downloads');
 const history = require('./history');
 const workspaces = require('./workspaces');
+const censor = require('./censor');
+const notes = require('./notes');
+const datapack = require('./datapack');
 const repair = require('./repair');
 const security = require('./security');
 const report = require('./report');
@@ -296,8 +299,32 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, setWindowFullScreen, 
     return res?.error ? res : { ...res, id: ws.id, name: ws.name };
   });
   ipcMain.handle('workspaces:remove', (_event, { id } = {}) => workspaces.remove(id));
+  /* Sansür sistemi (1.4.0): liste, günlük süre limiti ve PIN kapısı. Kısıtlama getirmek serbest,
+     kısıtlamayı kaldırmak `pin` ister; sekme eylemleri aşağıdaki `tabs:` satırlarında durur. */
+  ipcMain.handle('censor:status', () => censor.status());
+  ipcMain.handle('censor:add', (_event, { url } = {}) => censor.add(url));
+  ipcMain.handle('censor:remove', (_event, { id, pin } = {}) => censor.remove(id, { pin }));
+  ipcMain.handle('censor:clear', (_event, { pin, confirm } = {}) => (
+    confirm === true ? censor.clear({ pin }) : { error: lang.t('censor.confirmRequired') }
+  ));
+  ipcMain.handle('censor:setEnabled', (_event, { value, pin } = {}) => censor.setEnabled(value, { pin }));
+  ipcMain.handle('censor:setPin', (_event, { pin, old } = {}) => censor.setPin(pin, { old }));
+  ipcMain.handle('censor:clearPin', (_event, { pin } = {}) => censor.clearPin(pin));
+  ipcMain.handle('censor:unlock', (_event, { pin } = {}) => censor.unlock(pin));
+  ipcMain.handle('censor:lock', () => censor.lock());
+  ipcMain.handle('censor:setBudget', (_event, { host, minutes, pin } = {}) => censor.setBudget(host, minutes, { pin }));
+  /* Notlar (1.4.0): sekmeye ya da bağlantıya iliştirilen kısa metinler, tek kutudan aranır. */
+  ipcMain.handle('notes:list', (_event, { query, host } = {}) => notes.list(query, host));
+  ipcMain.handle('notes:add', (_event, payload = {}) => notes.add(payload));
+  ipcMain.handle('notes:update', (_event, { id, text } = {}) => notes.update(id, text));
+  ipcMain.handle('notes:remove', (_event, { id } = {}) => notes.remove(id));
+  ipcMain.handle('notes:clear', () => notes.clear());
   /* Ctrl+Shift+T (1.3.0): kapanan sekme yığınından en sonuncusunu geri açar. */
   ipcMain.handle('tabs:reopenClosed', () => getTabs()?.reopenClosed() ?? { error: 'Sekme sistemi hazır değil', closed: 0 });
+  /* Sansürlü sekme (1.4.0): adres arayüze hiç gitmediği için eylemler sekme kimliği üzerinden
+     yürür; `uncensor` kuralı listeden düşürür ve PIN kuruluyysa onu ister. */
+  ipcMain.handle('tabs:censor', (_event, { id } = {}) => getTabs()?.censorTab(id) ?? { error: lang.t('ws.notReady') });
+  ipcMain.handle('tabs:uncensor', (_event, { id, pin } = {}) => getTabs()?.uncensorTab(id, { pin }) ?? { error: lang.t('ws.notReady') });
   /* Session (1.0.0): "Kaydı temizle" empties the saved strip without touching what is open now. */
   ipcMain.handle('tabs:clearSession', () => getTabs()?.clearSession() ?? { ok: false });
   ipcMain.handle('tabs:duplicate', (_event, { id } = {}) => getTabs()?.duplicate(id) ?? null);
@@ -445,6 +472,35 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, setWindowFullScreen, 
       target = res.filePaths[0];
     }
     return backup.importBackup(target);
+  });
+  /* Tarayıcı paketi (1.4.0): çalışma alanları + sansür listesi + notlar tek JSON dosyasında.
+     Ayar, bağlantı, oturum ve PIN yoktur; dosya arkadaşla paylaşılmak için üretilir.
+     `file` verilirse (ekran görüntüsü ve selftest yolu) pencere açılmaz. */
+  ipcMain.handle('pack:export', async (_event, { file } = {}) => {
+    const target = typeof file === 'string' && file ? file : null;
+    if (!target) {
+      const res = await dialog.showSaveDialog({
+        title: lang.t('pack.exportTitle'),
+        defaultPath: datapack.suggestedName(),
+        filters: [{ name: lang.t('pack.filter'), extensions: ['json'] }],
+      });
+      if (res.canceled || !res.filePath) return { canceled: true };
+      return datapack.exportPack(res.filePath);
+    }
+    return datapack.exportPack(target);
+  });
+  ipcMain.handle('pack:import', async (_event, { file } = {}) => {
+    let target = typeof file === 'string' && file ? file : null;
+    if (!target) {
+      const res = await dialog.showOpenDialog({
+        title: lang.t('pack.importTitle'),
+        filters: [{ name: lang.t('pack.filter'), extensions: ['json'] }],
+        properties: ['openFile'],
+      });
+      if (res.canceled) return { canceled: true };
+      target = res.filePaths[0];
+    }
+    return datapack.importPack(target);
   });
   /* Roadmap `rd.backupDiff` (1.1.0): "what would this file change?" is answered before the
      import dialog, never after. No payload means "pick one backup and compare it against the

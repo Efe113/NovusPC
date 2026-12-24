@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { PAGES } from '../../lib/nav';
 import { navText, useT } from '../../lib/i18n';
 import { api } from '../../lib/api';
-import { EVENTS, emit } from '../../lib/bus';
+import { EVENTS, emit, requestNotesOpen } from '../../lib/bus';
 import { useNovus } from '../../lib/store';
 import { useRoute } from '../../lib/router';
 import { looksLikeUrl, useOmniSubmit } from '../../lib/omni';
@@ -94,6 +94,55 @@ export default function CommandPalette({ open, onOpenChange }) {
           navigate('browser');
           await api.tabs.create(settings.tabHome || 'about:blank');
         },
+      },
+      {
+        /* 1.4.0: aynı adresi geçmişe yazmadan açan sekme. */
+        id: 'private-tab',
+        group: t('palette.group.actions'),
+        label: t('palette.action.privateTab'),
+        hint: t('palette.action.privateTabHint'),
+        icon: 'eye-off',
+        keys: 'Ctrl Shift P',
+        run: async () => {
+          navigate('browser');
+          const res = await api.tabs.createPrivate(settings.tabHome || 'about:blank');
+          if (res?.error) toast.error(res.error);
+        },
+      },
+      {
+        /* 1.4.0: açık sekmeyi sansür listesine alır; sekme uyarı kartına döner. */
+        id: 'censor-tab',
+        group: t('palette.group.actions'),
+        label: t('palette.action.censorTab'),
+        hint: t('palette.action.censorTabHint'),
+        icon: 'shield-ban',
+        keys: 'Ctrl Shift X',
+        run: async () => {
+          const res = await api.tabs.censorTab();
+          if (res?.error) toast.error(res.error);
+          else toast.info(res.message || t('censor.appliedToast'));
+        },
+      },
+      {
+        /* 1.4.0: not paneli tarayıcı sayfasında açılır; adresi yoksa bile çalışır. */
+        id: 'notes-panel',
+        group: t('palette.group.actions'),
+        label: t('palette.action.notes'),
+        hint: t('palette.action.notesHint'),
+        icon: 'notebook',
+        run: () => {
+          navigate('browser');
+          requestNotesOpen();
+        },
+      },
+      {
+        /* 1.4.0: sansür listesi, PIN ve günlük süreler Ayarlar'daki kartta. */
+        id: 'censor-list',
+        group: t('palette.group.actions'),
+        label: t('palette.action.censorList'),
+        hint: t('palette.action.censorListHint'),
+        icon: 'shield',
+        run: () => navigate('settings'),
       },
       {
         id: 'rescan-browsers',

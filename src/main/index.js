@@ -74,6 +74,9 @@ const CARD_SHOTS = {
   repair: '[data-repair-card]',
   // 1.1.0 (madde 8): the security block sits under every repair row — unscrolled it is off screen.
   security: '[data-security-card]',
+  /* 1.4.0: the censorship card is the last Ayarlar section before the language card, so the
+     frame has to be scrolled to it or the picture is the theme card again. */
+  censorcard: '[data-censor-card]',
 };
 
 /** Placeholder installer written only for the `updatequeued` shot; deleted when the run ends. */
@@ -184,6 +187,10 @@ function buildMenu() {
         /* 1.3.0: göz atma geçmişi ve kapanan sekmeyi geri açma. */
         { label: lang.t('menu.reopenTab'), accelerator: 'CmdOrCtrl+Shift+T', click: () => send('menu:reopenTab') },
         { label: lang.t('menu.history'), accelerator: 'CmdOrCtrl+H', click: () => send('menu:history') },
+        /* 1.4.0: gizli sekme ve açık sekmeyi sansürle. Her ikisi de gömülü sayfada odaktayken
+           kabuk tarafından da yakalanır; menü hızlandırıcısı dışarıdan gelen yol. */
+        { label: lang.t('menu.privateTab'), accelerator: 'CmdOrCtrl+Shift+P', click: () => send('menu:newPrivateTab') },
+        { label: lang.t('menu.censorTab'), accelerator: 'CmdOrCtrl+Shift+X', click: () => send('menu:censorTab') },
         { label: lang.t('menu.reloadTab'), accelerator: 'F5', click: () => send('menu:reload') },
         { type: 'separator' },
         { label: lang.t('menu.palette'), accelerator: 'CmdOrCtrl+K', click: () => send('menu:palette') },
@@ -279,7 +286,10 @@ async function waitForSettle(timeout = 14000) {
  * window paint anymore and the reliable `capturePage()` path is the better one.
  */
 async function grabFrame() {
-  if (SHOT_PAGE !== 'browser' || SHOT_UI === 'layoutmenu' || SHOT_UI === 'tabmenu' || SHOT_UI === 'downloads') {
+  /* 1.4.0: the censored page and the notes panel are pure DOM — no native view is attached to a
+     censored tab at all — so the reliable capturePage() path is the right one for them too. */
+  if (SHOT_PAGE !== 'browser' || SHOT_UI === 'layoutmenu' || SHOT_UI === 'tabmenu' || SHOT_UI === 'downloads'
+    || SHOT_UI === 'censor' || SHOT_UI === 'censormenu' || SHOT_UI === 'notes') {
     win.setAlwaysOnTop(true, 'screen-saver');
     win.moveTop();
     win.focus();
@@ -355,6 +365,16 @@ async function captureShot() {
         const id = tabs?.snapshot()?.activeId;
         if (id != null) tabs.detachToWindow(id);
         await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      /* 1.4.0: üç yeni sekme hâli yan yana şeridi ve sayfa alanını birlikte gösterir. */
+      if (SHOT_UI === 'censor') {
+        /* Sıralama önemli: perde arkasına itilen sekme etkin kalır, yanında canlı bir komşu durur. */
+        tabs?.createTab('https://en.wikipedia.org/wiki/Microsoft_Windows', { activate: false });
+        await new Promise((resolve) => setTimeout(resolve, 1600));
+      }
+      if (SHOT_UI === 'private') {
+        tabs?.createTab('https://example.com/gizli', { private: true, activate: true });
+        await new Promise((resolve) => setTimeout(resolve, 2200));
       }
     }
     await waitForSettle();
@@ -636,9 +656,10 @@ async function captureShot() {
       }
       await new Promise((resolve) => setTimeout(resolve, 900));
     }
-    if (SHOT_UI === 'tabmenu') {
+    if (SHOT_UI === 'tabmenu' || SHOT_UI === 'censormenu') {
       // Right-click the active tab through a real contextmenu event so the DOM menu layer
       // (not a native popup) is what the shot captures. Runs after the re-attach on purpose.
+      // 1.4.0: `censormenu` is the same gesture on an uncensored tab, so the new row is on screen.
       await win.webContents.executeJavaScript(`(() => {
         const tab = document.querySelector('[data-tab-id]');
         if (!tab) return false;
@@ -651,6 +672,21 @@ async function captureShot() {
         return true;
       })()`);
       await new Promise((resolve) => setTimeout(resolve, 700));
+    }
+    if (SHOT_UI === 'notes') {
+      /* 1.4.0: not paneli gerçek düğmeyle açılır; overlay sayacı gömülü sayfayı kenara alır ve
+         satırlar bellekte tohumlanan kayıtlardan gelir. */
+      await win.webContents.executeJavaScript(`(() => {
+        const btn = document.querySelector('[data-notes-toggle]');
+        if (!btn) return false;
+        btn.click();
+        return true;
+      })()`);
+      for (let i = 0; i < 16; i += 1) {
+        const open = await win.webContents.executeJavaScript('Boolean(document.querySelector("[data-notes-panel] [data-note-row]"))', true).catch(() => false);
+        if (open) break;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
     }
     const image = await grabFrame();
     fs.mkdirSync(path.dirname(path.resolve(SHOT_FILE)), { recursive: true });
@@ -861,7 +897,42 @@ app.whenReady().then(async () => {
       shotRow('dl-shot-done', 'novus-notes.pdf', 2411724, 2411724, 'completed', { startedAt: now - 120000, endedAt: now - 20000 }),
     ];
   }
+  /*
+    1.4.0 shot states: sansür listesi, günlük süre limiti ve notlar makine durumudur — hepsi
+    yalnızca bellekte tohumlanır. `isQuiet()` sekme kaydını kapalı tutar, ama asıl söz burada:
+    shot koşusu boyunca `store.save` diske hiçbir şey yazmaz, operatörün novus-data.json'ı bir
+    ekran görüntüsünden etkilenmez.
+  */
+  if (SHOT_UI === 'censor' || SHOT_UI === 'censormenu' || SHOT_UI === 'censorcard' || SHOT_UI === 'notes') {
+    const now = Date.now();
+    const local = new Date();
+    const day = `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, '0')}-${String(local.getDate()).padStart(2, '0')}`;
+    const rules = [
+      { id: 'cn-shot-reddit', host: 'reddit.com', at: now - 1800e3 },
+      { id: 'cn-shot-twitch', host: 'twitch.tv', at: now - 600e3 },
+    ];
+    /* Yalnızca perde çekimi açılan sekmenin adresini listeler; menü çekimi sansürlenmemiş
+       bir sekme gerekir ki "Bu sekmeyi sansürle" satırı görünsün. */
+    if (SHOT_UI === 'censor' || SHOT_UI === 'censorcard') rules.unshift({ id: 'cn-shot-example', host: 'example.com', at: now - 3600e3 });
+    store.data.censor = {
+      enabled: true,
+      rules,
+      budgets: { 'reddit.com': 15 },
+      /* Bir günlük süre birikmiş gibi gösterilir: kart hem limiti hem kullanılan süreyi çizer. */
+      usage: { day, seconds: { 'reddit.com': 620 } },
+      pinHash: '',
+      pinSalt: '',
+    };
+    store.data.notes = [
+      { id: 'n-shot-1', text: 'Toplantı notu: teklif cuma gününe kadar', url: 'https://example.com/is/teklif', host: 'example.com', title: 'Example Domain', kind: 'tab', at: now - 40e3 },
+      { id: 'n-shot-2', text: 'Kurulum adımları burada, sürüm 4.2', url: 'https://docs.oku.test/kurulum', host: 'oku.test', title: 'Kurulum rehberi', kind: 'link', at: now - 640e3 },
+    ];
+  }
+  /* Shot modu tek yönlüdür: çekimin hiçbir adımı kalıcı bir tercih istemez. Tohumlar bellekte
+     kaldığı için kapıyı burada kapatmak operatörün dosyasını her senaryoda korur. */
+  if (SHOT_FILE) store.save = () => {};
   registerIpc({ getTabs: () => tabs, getWindow: () => win, refreshAppMenu: () => buildMenu(), setWindowFullScreen, harness: SELFTEST || Boolean(SHOT_FILE) || SCHEDULED_CLEAN, langGate: SHOT_UI === 'langgate' });
+
   // Game-profile watcher: idle unless an enabled profile exists (src/main/profiles.js).
   if (!SELFTEST) profiles.startWatcher();
   /* Reklam engelleyici (1.1.0): armed once on the shared session, because every embedded tab is created

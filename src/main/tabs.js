@@ -30,6 +30,13 @@
  * address when the tab is next activated. A torn-off window is never put to sleep. Named workspaces
  * (src/main/workspaces.js) are applied here too: `applyWorkspace` rebuilds the strip from a saved
  * set (replace or append) through the same deferred-load path as the session restore.
+ *
+ * 1.4.0 adds the censorship gate (src/main/censor.js) and private tabs. An address that is on the
+ * censor list — or whose daily time budget has run out — never gets a view: the tab keeps its place
+ * in the strip, but the snapshot hides its address and title, so the strip, the address bar and the
+ * page area all show the "this tab is censored" notice instead of page pixels. Private tabs are the
+ * same tabs with their memory switched off: no history rows, no Ctrl+Shift+T stack entry, no session
+ * write. Notes (src/main/notes.js) ride along as a strip mark only; the text lives in the store.
  */
 
 const { WebContentsView, BrowserWindow, Menu, screen } = require('electron');
@@ -38,6 +45,8 @@ const store = require('./store');
 const adblock = require('./adblock');
 const audio = require('./audio');
 const history = require('./history');
+const censor = require('./censor');
+const notes = require('./notes');
 const downloads = require('./downloads');
 
 const TAB_LIMIT = 12;
@@ -47,6 +56,8 @@ const CLOSED_LIMIT = 25;
 const SLEEP_CHOICES = [0, 15, 30, 60];
 /** How often the sleeping sweep runs; the setting is read on every tick, so changes apply at once. */
 const SLEEP_TICK_MS = 60 * 1000;
+/** Sansür süresinin sayım aralığı (1.4.0): görünür sekmenin adresine dakikada birkaç kez eklenir. */
+const USAGE_TICK_MS = censor.USAGE_TICK_MS;
 /** Addresses that may come back on their own; anything else is dropped at restore time. */
 const RESTORABLE = /^(https?:\/\/|about:blank$)/i;
 
@@ -103,6 +114,10 @@ class TabManager {
     /** Uyuyan sekme denetimi (1.3.0): dakikada bir boşta kalan arka plan sekmelerine bakar. */
     this.sleepTimer = setInterval(() => this.sweepSleep(), SLEEP_TICK_MS);
     this.sleepTimer.unref?.();
+    /* Günlük süre limiti (1.4.0): yalnızca ekranda duran ve penceresi odaklı sekme süre biriktirir;
+       arka plandaki sekme kullanıcıya bakmadığı için sayaca girmez. */
+    this.usageTimer = setInterval(() => this.accrueUsage(), USAGE_TICK_MS);
+    this.usageTimer.unref?.();
     /* Reklam engelleyici (1.2.0): engellenen her istek, onu isteyen sekmenin sayacına yazılır.
        Kanca burada bir kez kurulur; adblock sekme diye bir şey bilmez, yalnızca webContents id'sini
        geri çağırır. */
@@ -126,11 +141,15 @@ class TabManager {
         .filter(Boolean)
         .map((tab) => {
           const wc = this.#wc(tab);
+          /* Sansürlü sekme (1.4.0): adres ve başlık arayüze hiç gitmez; şerit, adres çubuğu ve sayfa
+             alanı aynı uyarıyı gösterir. Adres yalnızca main'de kalır, böylece kural kaldırılınca
+             sekme kendi sayfasına dönebilir. */
+          const hidden = Boolean(tab.censored);
           return {
             id: tab.id,
-            title: tab.title,
-            url: tab.url,
-            favicon: tab.favicon,
+            title: hidden ? '' : tab.title,
+            url: hidden ? '' : tab.url,
+            favicon: hidden ? '' : tab.favicon,
             loading: Boolean(wc && wc.isLoading()),
             crashed: tab.crashed,
             detached: this.detached.has(tab.id),
@@ -138,6 +157,13 @@ class TabManager {
             muted: Boolean(tab.muted),
             /* Uyuyan sekme (1.3.0): görünüm yok, adres ve başlık şeritte kalır. */
             sleeping: Boolean(tab.sleeping),
+            /* Sansür (1.4.0): 'rule' liste kuralı, 'time' günlük süre limiti. */
+            censored: hidden,
+            censoredBy: hidden ? tab.censoredBy || 'rule' : '',
+            /* Gizli sekme (1.4.0): geçmişe, kapanan sekme yığına ve oturuma yazılmaz. */
+            private: Boolean(tab.private),
+            /* Bu adresin alanına iliştirilmiş bir not var mı (1.4.0). */
+            note: !hidden && notes.hasFor(tab.url),
             blocked: Number(tab.blocked) || 0,
             canGoBack: Boolean(wc && wc.canGoBack()),
             canGoForward: Boolean(wc && wc.canGoForward()),
@@ -199,7 +225,8 @@ class TabManager {
     return {
       tabs: this.order
         .map((id) => this.tabs.get(id))
-        .filter(Boolean)
+        /* Gizli sekme (1.4.0): oturuma yazılmaz, yeniden başlınca geri gelmez. */
+        .filter((tab) => tab && !tab.private)
         .slice(0, TAB_LIMIT)
         .map((tab) => ({ url: tab.url || 'about:blank', title: tab.title || '', pinned: Boolean(tab.pinned) })),
       active: Math.max(0, index),
@@ -293,9 +320,22 @@ class TabManager {
       this.#focusDetached(id);
       return;
     }
+    /* Süre limiti (1.4.0): sekmeye dönülken günlük dakika dolduysa kart açılır; `#censorTab` görünümü
+       bıraktığı için akış aşağıdaki `!tab.view` koluna düşer ve ekrandaki sayfa kalkar. */
+    if (!tab.censored) {
+      const reason = this.#censorReason(tab.url);
+      if (reason) {
+        this.#censorTab(tab, reason);
+        this.emit('tabs:censored', { id, by: reason });
+      }
+    }
     /* Uyuyan sekme (1.3.0): taze görünüm kurulur, adres yeniden yüklenir. */
     if (tab.sleeping) this.#wake(tab);
-    if (!tab.view) return;
+    if (!tab.view) {
+      /* Sansürlü sekmenin (1.4.0) görünümü yoktur: ekrandaki sayfa düşmeli, kart onun yerini almalı. */
+      if (tab.censored) this.#unattach(win);
+      return;
+    }
     if (this.attached && this.attached !== id) {
       const previous = this.tabs.get(this.attached);
       if (previous?.view) {
@@ -367,8 +407,9 @@ class TabManager {
 
     wc.on('page-title-updated', (_e, title) => {
       tab.title = title;
-      /* Geçmiş (1.3.0): başlık gezintiden sonra gelir; en yeni eşleşen satırı tamamlar. */
-      history.retitle(tab.url, title);
+      /* Geçmiş (1.3.0): başlık gezintiden sonra gelir; en yeni eşleşen satırı tamamlar.
+         Gizli sekme (1.4.0) geçmişe hiç yazmaz. */
+      if (!tab.private) history.retitle(tab.url, title);
       // A torn-off tab shows its own title in its own title bar.
       const child = this.detached.get(tab.id);
       if (child && !child.isDestroyed()) child.setTitle(title || lang.t('tabmenu.title'));
@@ -378,19 +419,43 @@ class TabManager {
       tab.favicon = icons?.[0] ?? '';
       this.#sync();
     });
+    /* Sansür (1.4.0): tıklanan bağlantı listeye düşüyorsa istek hiç yola çıkmaz; sekme aynı anda
+       uyarı kartına döner. Böyle bir gezintinin `will-navigate` yerine `did-navigate`te
+       yakalanması, sansürlü sayfanın bir karesinin ekrana çıkması demekti. */
+    wc.on('will-navigate', (event, target) => {
+      const reason = this.#censorReason(target);
+      if (!reason) return;
+      event.preventDefault();
+      tab.url = target;
+      if (this.#censorTab(tab, reason)) this.emit('tabs:censored', { id, by: reason });
+      this.#sync();
+    });
     wc.on('did-navigate', (_e, navUrl) => {
       tab.url = navUrl;
       /* Yeni belge, yeni sayım: engellenen istek rozeti yalnızca o an açık sayfayı anlatır (1.2.0). */
       tab.blocked = 0;
+      /* Yönlendirme ile sansürlü adrese düşen sekme (1.4.0): görünüm bu olayın içinde
+         kapatılamaz, bir sonraki kareye bırakılır. */
+      const reason = this.#censorReason(navUrl);
+      if (reason) {
+        setImmediate(() => {
+          if (this.tabs.get(id) !== tab || tab.censored) return;
+          this.#censorTab(tab, reason);
+          this.emit('tabs:censored', { id, by: reason });
+          this.#sync();
+        });
+        this.#sync();
+        return;
+      }
       /* Geçmiş (1.3.0): başlık henüz gelmedi, `page-title-updated` tamamlayacak. */
-      history.record(navUrl, '');
+      if (!tab.private) history.record(navUrl, '');
       this.#sync();
     });
     wc.on('did-navigate-in-page', (_e, navUrl, isMainFrame) => {
       if (isMainFrame) {
         tab.url = navUrl;
         /* Tek sayfa uygulamalarında adres değişimi de bir ziyarettir (1.3.0). */
-        history.record(navUrl, tab.title);
+        if (!tab.private) history.record(navUrl, tab.title);
       }
       this.#sync();
     });
@@ -413,7 +478,8 @@ class TabManager {
     });
     // Popups (target=_blank, window.open) become Novus tabs instead of stray windows.
     wc.setWindowOpenHandler(({ url: targetUrl }) => {
-      this.createTab(targetUrl, { activate: true });
+      /* Pencereden çıkan sekme (1.4.0): gizliyse yeni sekme de gizli doğar. */
+      this.createTab(targetUrl, { activate: true, private: Boolean(tab.private) });
       return { action: 'deny' };
     });
     return view;
@@ -429,7 +495,9 @@ class TabManager {
    * tab of a bulk open in turn and letting the last write win the race.
    *
    * @param {string} url the address assigned to this tab
-   * @param {{title?: string, defer?: boolean, activate?: boolean}} options
+   * @param {{title?: string, defer?: boolean, activate?: boolean, pinned?: boolean, muted?: boolean, private?: boolean}} options
+   *   1.4.0: `private` writes no history/session/closed-stack entry; a censored address still gets
+   *   a strip row, but never a view.
    */
   createTab(url = 'about:blank', options = {}) {
     const win = this.getWindow();
@@ -443,6 +511,9 @@ class TabManager {
     const target = resolveAddress(url);
 
     const id = (this.seq += 1);
+    /* Sansür kapısı (1.4.0): adres listedeyse ya da günün süresi dolduysa sekme görünüm
+       almaz — açılışta bir istek bile gitmez. */
+    const blocked = target === 'about:blank' ? '' : this.#censorReason(target);
     const tab = {
       id,
       view: null,
@@ -456,6 +527,11 @@ class TabManager {
       blocked: 0,
       /* Uyuyan sekme (1.3.0): görünüm `#buildView` ile kurulur, `lastActive` boşta kalma sayacıdır. */
       sleeping: false,
+      /* Sansürlü sekme (1.4.0): `censoredBy` 'rule' ya da 'time'; adres main'de kalır. */
+      censored: Boolean(blocked),
+      censoredBy: blocked,
+      /* Gizli sekme (1.4.0): geçmiş, kapanan sekme yığını ve oturum yazılmıyor. */
+      private: Boolean(options.private),
       audible: false,
       finding: false,
       lastActive: Date.now(),
@@ -464,7 +540,7 @@ class TabManager {
     this.order.push(id);
     if (tab.pinned) this.#leftPinned();
 
-    this.#buildView(tab, target);
+    if (!blocked) this.#buildView(tab, target);
 
     const background = options.activate === false;
     if (!background) {
@@ -476,11 +552,11 @@ class TabManager {
        activated, so its address is fetched straight away — it is loaded, just not shown. */
     if (options.defer && target !== 'about:blank') {
       tab.pendingUrl = target;
-    } else if (target !== 'about:blank') {
+    } else if (target !== 'about:blank' && tab.view) {
       tab.view.webContents.loadURL(target).catch(() => {});
     }
     this.#sync();
-    return { id, url: target, active: !background };
+    return { id, url: target, active: !background, censored: Boolean(blocked), by: blocked };
   }
 
   activate(id) {
@@ -629,11 +705,142 @@ class TabManager {
     const tab = this.tabs.get(id);
     if (!tab) return { error: lang.t('tab.missing'), ...this.snapshot() };
     if (tab.sleeping) return { ok: true, already: true, ...this.snapshot() };
+    /* Sansürlü sekmenin (1.4.0) uyutulacak görünümü yok; kart zaten bellek tutmuyor. */
+    if (tab.censored) return { error: lang.t('censor.sleepTab'), ...this.snapshot() };
     if (id === this.activeId || this.attached === id) return { error: lang.t('tab.sleepActive'), ...this.snapshot() };
     if (this.detached.has(id)) return { error: lang.t('tab.sleepDetached'), ...this.snapshot() };
     this.#sleepTab(tab);
     this.#sync();
     return { ok: true, ...this.snapshot() };
+  }
+
+  /* --------------------------------------------------------- censorship (1.4.0) */
+
+  /** Ekranda duran görünümü pencereden ayırır: sansür kartı sayfa pikseli bırakmamalı. */
+  #unattach(win = this.getWindow()) {
+    const previous = this.tabs.get(this.attached);
+    if (win && !win.isDestroyed() && previous?.view) {
+      try {
+        win.contentView.removeChildView(previous.view);
+      } catch { /* already detached */ }
+    }
+    this.attached = null;
+  }
+
+  /**
+   * Adres için sansür gerekçesi: 'rule' listede, 'time' günlük süresi doldu, '' serbest.
+   * @returns {'rule'|'time'|''}
+   */
+  #censorReason(url) {
+    const host = censor.hostOf(url);
+    if (!host) return '';
+    if (censor.match(url)) return 'rule';
+    return censor.overBudget(host) ? 'time' : '';
+  }
+
+  /**
+   * Sekmeyi sansürlü hâle alır: görünüm kapatılır, adres ve başlık main'de kalır, şerit uyarıyı
+   * gösterir. Uyutmadan farkı, sekmenin kendiliğinden uyanamaması — `#makeActive` sansürlü sekmede
+   * yalnızca kartı çizer.
+   * @returns {boolean} gerçekten sansürlendiyse true
+   */
+  #censorTab(tab, reason = 'rule') {
+    if (!tab) return false;
+    const view = tab.view;
+    const wc = this.#wc(tab);
+    if (wc) {
+      try {
+        const live = wc.getURL();
+        if (live && /^https?:\/\//i.test(live)) tab.url = live;
+      } catch { /* navigating away */ }
+    }
+    if (this.attached === tab.id) this.#unattach();
+    tab.censored = true;
+    tab.censoredBy = reason;
+    tab.sleeping = false;
+    tab.audible = false;
+    tab.finding = false;
+    tab.crashed = false;
+    tab.blocked = 0;
+    tab.pendingUrl = '';
+    tab.view = null;
+    audio.forget(tab.id);
+    try {
+      view?.webContents.close();
+    } catch { /* already gone */ }
+    return true;
+  }
+
+  /**
+   * Sekme menüsündeki "Bu sekmeyi sansürle" (1.4.0): açık adres listeye eklenir ve sekme anında
+   * uyarı kartına döner. Adres henüz yüklenmemişse (about:blank) sansürlenecek bir şey yoktur.
+   * @returns {{ok?: boolean, already?: boolean, host?: string, message?: string, error?: string} & ReturnType<TabManager['snapshot']>}
+   */
+  censorTab(id = this.activeId) {
+    const tab = this.tabs.get(id);
+    if (!tab) return { error: lang.t('tab.missing'), ...this.snapshot() };
+    if (tab.censored) return { ok: true, already: true, ...this.snapshot() };
+    const url = tab.url || '';
+    const host = censor.hostOf(url);
+    if (!host || !/^https?:\/\//i.test(url)) return { error: lang.t('censor.noAddress'), ...this.snapshot() };
+    const res = censor.add(url);
+    if (res.error && !res.already) return { error: res.error, ...this.snapshot() };
+    this.#censorTab(tab, 'rule');
+    this.#sync();
+    return { ok: true, host, message: res.error ?? '', ...this.snapshot() };
+  }
+
+  /**
+   * Sekmenin sansürünü kaldırır. Kart, adresi bilmiyor (bilmesi de gerekmiyor), o yüzden kural
+   * burada, sekme kimliği üzerinden düşürülür; PIN kuruluyysa `options.pin` ister.
+   * @returns {{ok?: boolean, already?: boolean, host?: string, error?: string} & ReturnType<TabManager['snapshot']>}
+   */
+  uncensorTab(id = this.activeId, options = {}) {
+    const tab = this.tabs.get(id);
+    if (!tab) return { error: lang.t('tab.missing'), ...this.snapshot() };
+    if (!tab.censored) return { ok: true, already: true, ...this.snapshot() };
+    /* Süre limitiyle kapanmış sekmede kural yerinde kalır: limiti kişi kaldırmak değil beklemek
+       ister. Limit sonraki turda hâlâ dolmuşsa sekme açılmaz. */
+    if (tab.censoredBy !== 'time') {
+      const gate = censor.removeFor(tab.url, options);
+      if (gate.error) return { error: gate.error, ...this.snapshot() };
+    }
+    /* Kural gitti; süre limiti hâlâ doluysa sekme yine açılmaz. */
+    if (censor.overBudget(censor.hostOf(tab.url))) {
+      tab.censoredBy = 'time';
+      return { error: lang.t('censor.overLimit'), ...this.snapshot() };
+    }
+    tab.censored = false;
+    tab.censoredBy = '';
+    tab.crashed = false;
+    this.#buildView(tab, tab.url);
+    const wc = this.#wc(tab);
+    if (wc && /^https?:\/\//i.test(tab.url || '')) wc.loadURL(tab.url).catch(() => {});
+    if (this.activeId === id) this.#makeActive(id);
+    this.#sync();
+    return { ok: true, ...this.snapshot() };
+  }
+
+  /**
+   * Görünür sekmenin alanına günlük süreyi yazar. Yalnızca pencere odaklıyken sayılır: sekmeyi
+   * arka planda açık bırakmak limit yakmaz. Limit dolan sekme aynı turda sansürlenir.
+   * @returns {{counted: number, host?: string, seconds?: number}}
+   */
+  accrueUsage() {
+    if (this.disposed) return { counted: 0 };
+    const win = this.getWindow();
+    if (!win || win.isDestroyed() || !win.isFocused()) return { counted: 0 };
+    const tab = this.tabs.get(this.attached ?? this.activeId);
+    if (!tab || tab.censored || !this.#wc(tab)) return { counted: 0 };
+    const host = censor.hostOf(tab.url);
+    if (!host || !censor.budgetFor(host)) return { counted: 0 };
+    const res = censor.addUsage(host, Math.round(USAGE_TICK_MS / 1000));
+    if (censor.overBudget(host)) {
+      this.#censorTab(tab, 'time');
+      this.emit('tabs:censored', { id: tab.id, by: 'time' });
+      this.#sync();
+    }
+    return { counted: 1, host, seconds: res.seconds };
   }
 
   /* --------------------------------------------------- tear-off windows (0.8.0) */
@@ -683,6 +890,8 @@ class TabManager {
     if (!main || main.isDestroyed()) return { error: lang.t('detach.noWindow') };
     /* Uyuyan sekme (1.3.0): ayrı pencereye taşınmadan önce taze görünümüyle uyandırılır. */
     if (tab.sleeping) this.#wake(tab);
+    /* Sansürlü sekme (1.4.0): taşınacak sayfa yok, uyarı kartı şeride bağlı. */
+    if (tab.censored) return { error: lang.t('censor.detached') };
 
     const anchor = Number.isFinite(point?.x) && Number.isFinite(point?.y) ? point : screen.getCursorScreenPoint();
     const area = screen.getDisplayNearestPoint(anchor).workArea;
@@ -852,8 +1061,10 @@ class TabManager {
     // Prefer the tab to the right of the closed one, so Ctrl+W feels predictable.
     const index = this.order.indexOf(id);
     const neighbour = this.order[index + 1] ?? this.order[index - 1] ?? null;
-    /* Ctrl+Shift+T (1.3.0): kapanan her gezilebilir sekme yığına düşer; about:blank geri açılmaz. */
-    if (!this.disposed && /^https?:\/\//i.test(tab.url || '')) {
+    /* Ctrl+Shift+T (1.3.0): kapanan her gezilebilir sekme yığına düşer; about:blank geri açılmaz.
+       Gizli sekme (1.4.0) hiçbir yere not bırakmaz, sansürlü sekme (1.4.0) geri açılsa da yine
+       sansürleneceği için yığına yazılmaz. */
+    if (!this.disposed && !tab.private && !tab.censored && /^https?:\/\//i.test(tab.url || '')) {
       this.closedStack.push({ url: tab.url, title: tab.title || '' });
       if (this.closedStack.length > CLOSED_LIMIT) this.closedStack.splice(0, this.closedStack.length - CLOSED_LIMIT);
     }
@@ -968,6 +1179,24 @@ class TabManager {
   navigate(url, id = this.activeId) {
     const tab = this.tabs.get(id);
     if (!tab) return { ok: false, error: lang.t('tab.missing') };
+    /* Sansür kapısı (1.4.0): adres çubuğundan yazılan adres de aynı kurala takılır. */
+    const reason = this.#censorReason(url);
+    if (reason) {
+      tab.url = url;
+      this.#censorTab(tab, reason);
+      this.emit('tabs:censored', { id, by: reason });
+      this.#sync();
+      return { ok: true, censored: true, by: reason };
+    }
+    /* Sansürlü sekme serbest bir adrese sürülüyse (1.4.0) kart kapanır, sayfa oraya gider: kullanıcı
+       listeden çıkarmadan da o sekmeden çıkabilir, liste ise yerinde kalır. */
+    if (tab.censored) {
+      tab.censored = false;
+      tab.censoredBy = '';
+      tab.crashed = false;
+      this.#buildView(tab, url);
+      if (this.activeId === id) this.#makeActive(id);
+    }
     tab.crashed = false;
     // An explicit address beats the one the session restore parked.
     tab.pendingUrl = '';

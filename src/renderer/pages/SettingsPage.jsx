@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { toast } from 'sonner';
 import { api } from '../lib/api';
@@ -271,6 +271,10 @@ export default function SettingsPage() {
 
       <SettingsSection id="sleep" show={match('sleep')}>
         <SleepCard />
+      </SettingsSection>
+
+      <SettingsSection id="censor" show={match('censor')}>
+        <CensorCard />
       </SettingsSection>
 
       <SettingsSection id="language" show={match('language')}>
@@ -1418,6 +1422,310 @@ function SleepCard() {
           />
         </div>
       </CardContent>
+    </Card>
+  );
+}
+
+/** `src/main/censor.js` içindeki `BUDGET_CHOICES` ile aynı liste; arayüz onu içeri alamaz. */
+const BUDGET_STEPS = [0, 5, 10, 15, 30, 60];
+
+/**
+ * Sansür kartı (1.4.0). Kapalı liste, alan satırları, günlük süre limiti ve PIN kapısı burada
+ * yönetilir; sekmeye uygulanan sansür `BrowserPage` üzerinden aynı listeyi okur.
+ *
+ * Kural bilinçli: kısıtlama *getirmek* her zaman serbest, *kaldırmak* PIN ister. Bu yüzden düğmeler
+ * engellenmez — ana sürecin `checkPin` kapısı reddeder ve gerekçe toast olarak görünür.
+ */
+function CensorCard() {
+  const t = useT();
+  const [status, setStatus] = useState(null);
+  const [host, setHost] = useState('');
+  const [pin, setPin] = useState('');
+  const [oldPin, setOldPin] = useState('');
+  const [busy, setBusy] = useState('');
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [packLast, setPackLast] = useState(null);
+
+  const read = useCallback(async () => {
+    try {
+      const res = await api.censor.status();
+      if (res && !res.error) setStatus(res);
+    } catch {
+      /* köprü yoksa (istemci dışı çalışma) kart kendi boş biçimini çizer */
+    }
+  }, []);
+
+  useEffect(() => { read(); }, [read]);
+
+  const enabled = status?.enabled !== false;
+  const rules = Array.isArray(status?.rules) ? status.rules : [];
+  const locked = Boolean(status?.locked);
+  const hasPin = Boolean(status?.hasPin);
+  const budgetMap = useMemo(() => {
+    const map = new Map();
+    for (const row of status?.budgets ?? []) map.set(String(row?.host ?? ''), Number(row?.minutes) || 0);
+    return map;
+  }, [status]);
+
+  /* Her eylem ya `{error}` ya da taze özet döndürür; hata yolsa bile ekran yeniden okunur ki
+     PIN kapısının kilit durumu ekranda yalan kalmasın. */
+  const run = async (kind, action, note) => {
+    if (busy) return null;
+    setBusy(kind);
+    try {
+      const res = await action();
+      if (res?.error) toast.error(res.error);
+      else if (note) toast.success(note, res?.file ? { description: res.file } : undefined);
+      await read();
+      return res;
+    } catch (err) {
+      toast.error(String(err?.message ?? err));
+      return null;
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const addHost = async () => {
+    const value = host.trim();
+    if (!value) return;
+    const res = await run('add', () => api.censor.add(value), t('censor.addedToast', { host: value }));
+    if (res && !res.error && !res.already) setHost('');
+  };
+
+  const savePin = async () => {
+    const value = pin.trim();
+    const res = await run('pin', () => api.censor.setPin(value, oldPin), t('censor.pinSetToast'));
+    if (res && !res.error) { setPin(''); setOldPin(''); }
+  };
+
+  /* Paket: tek JSON, yalnızca çalışma alanları + sansür listesi + notlar. PIN asla dışa gitmez. */
+  const runPack = async (kind) => {
+    if (busy) return;
+    setBusy(kind);
+    try {
+      const res = kind === 'export' ? await api.pack.export() : await api.pack.import();
+      if (res?.canceled) return;
+      if (res?.error) return toast.error(res.error);
+      const counts = res.counts ?? {};
+      setPackLast(kind === 'export'
+        ? t('pack.wrote', { ws: counts.workspaces ?? 0, rules: counts.rules ?? 0, notes: counts.notes ?? 0 })
+        : t('pack.read', { ws: counts.workspaces ?? 0, rules: counts.rules ?? 0, notes: counts.notes ?? 0 }));
+      toast.success(kind === 'export' ? t('pack.exported') : t('pack.imported'), { description: res.file });
+      await read();
+    } catch (err) {
+      toast.error(String(err?.message ?? err));
+    } finally {
+      setBusy('');
+      setConfirmClear(false);
+    }
+  };
+
+  return (
+    <Card data-censor-card>
+      <CardHeader>
+        <span className="grid size-8 place-items-center rounded-lg bg-muted/50 ring-1 ring-border/60">
+          <Icon name="shield-ban" size={15} />
+        </span>
+        <div className="min-w-0">
+          <CardTitle>{t('censor.title')}</CardTitle>
+          <CardDescription>{t('censor.desc')}</CardDescription>
+        </div>
+        <CardAction>
+          <Badge variant={enabled ? (rules.length ? 'destructive' : 'success') : 'muted'} data-censor-state>
+            <Icon name={enabled ? 'shield-ban' : 'shield-x'} size={12} />
+            {enabled ? t('censor.on', { count: rules.length }) : t('censor.off')}
+          </Badge>
+        </CardAction>
+      </CardHeader>
+      <CardContent className="grid gap-2">
+        <ToggleRow
+          title={t('censor.row')}
+          hint={t('censor.rowHint')}
+          checked={enabled}
+          data-censor-toggle
+          onChange={async (value) => {
+            await run('enabled', () => api.censor.setEnabled(value, pin.trim() || undefined),
+              value ? t('censor.enabledToast') : t('censor.disabledToast'));
+            if (!value) setPin('');
+          }}
+        />
+
+        {/* Alan ekleme: adresin tamamı yazılsa bile ana süreç etki alanına indirger. */}
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            value={host}
+            onChange={(event) => setHost(event.target.value)}
+            onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addHost(); } }}
+            placeholder={t('censor.hostPlaceholder')}
+            className="h-9 max-w-72 flex-1 font-mono text-[12.5px]"
+            data-censor-host
+          />
+          <Button size="sm" variant="surface" onClick={addHost} disabled={Boolean(busy) || !host.trim()} data-censor-add>
+            <Icon name={busy === 'add' ? 'loader' : 'plus'} size={14} className={busy === 'add' ? 'animate-spin' : ''} />
+            {t('censor.add')}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setConfirmClear(true)} disabled={!rules.length || Boolean(busy)} data-censor-clear>
+            <Icon name="trash" size={14} />
+            {t('censor.clear')}
+          </Button>
+        </div>
+
+        {rules.length ? (
+          <div className="grid gap-1.5" data-censor-rules>
+            {rules.map((row) => {
+              const minutes = budgetMap.get(row.host) ?? 0;
+              const used = (status?.budgets ?? []).find((x) => x.host === row.host)?.seconds ?? 0;
+              return (
+                <div
+                  key={row.id ?? row.host}
+                  data-censor-rule
+                  data-censor-rule-host={row.host}
+                  className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/30 px-3 py-2 ring-1 ring-border/50"
+                >
+                  <Icon name="shield-ban" size={13} className="text-destructive" />
+                  <span className="min-w-0 flex-1 truncate font-mono text-[12.5px]" title={row.host}>{row.host}</span>
+                  {minutes ? (
+                    <Badge variant="warning" data-censor-used title={t('censor.usedTip', { seconds: used })}>
+                      <Icon name="timer" size={11} />
+                      {t('censor.budgetLimit', { minutes })}
+                    </Badge>
+                  ) : null}
+                  <Select
+                    ariaLabel={t('censor.budget')}
+                    marker={`censor-budget-${row.id ?? row.host}`}
+                    triggerIcon="timer"
+                    value={String(minutes)}
+                    className="w-40"
+                    onChange={async (next) => {
+                      await run('budget', () => api.censor.setBudget(row.host, Number(next) || 0, pin.trim() || undefined),
+                        Number(next) ? t('censor.budgetToast', { host: row.host, minutes: Number(next) }) : t('censor.budgetOffToast', { host: row.host }));
+                    }}
+                    options={BUDGET_STEPS.map((step) => ({
+                      value: String(step),
+                      label: step ? t('censor.budgetMinutes', { minutes: step }) : t('censor.budgetUnlimited'),
+                      icon: step ? 'timer' : 'clock',
+                    }))}
+                  />
+                  <Button size="sm" variant="ghost" onClick={() => run('remove', () => api.censor.remove(row.id ?? row.host, pin.trim() || undefined), t('censor.removedToast', { host: row.host }))} disabled={Boolean(busy)} data-censor-remove>
+                    <Icon name="close" size={14} />
+                    {t('censor.remove')}
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="rounded-lg bg-muted/20 px-3 py-2.5 text-[11.5px] text-muted-foreground ring-1 ring-border/45" data-censor-empty>
+            {t('censor.empty')}
+          </div>
+        )}
+
+        {/* PIN: 4–8 karakter. Kurulduktan sonra kısıtlamaları kaldırmak bu koddan geçer. */}
+        <div className="grid gap-2 rounded-lg bg-muted/25 p-3 ring-1 ring-border/45" data-censor-pin-box>
+          <div className="flex items-center gap-2 text-[12.5px]">
+            <Icon name={locked ? 'lock' : 'key'} size={14} className="text-muted-foreground" />
+            <span className="min-w-0 flex-1">{hasPin ? (locked ? t('censor.pinLocked') : t('censor.pinUnlocked')) : t('censor.pinNone')}</span>
+            <Badge variant={locked ? 'warning' : hasPin ? 'success' : 'muted'} data-censor-pin-state>
+              {locked ? t('censor.pinStateLocked') : hasPin ? t('censor.pinStateOpen') : t('censor.pinStateNone')}
+            </Badge>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {hasPin && locked ? (
+              <Input
+                type="password"
+                value={pin}
+                onChange={(event) => setPin(event.target.value)}
+                onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); run('unlock', () => api.censor.unlock(pin.trim()), t('censor.unlockedToast')).then(() => setPin('')); } }}
+                placeholder={t('censor.pinUnlockPlaceholder')}
+                className="h-9 w-40 font-mono"
+                data-censor-pin-unlock-input
+              />
+            ) : (
+              <>
+                {/* Eski kod yalnızca kurulu bir PIN varsa anlam taşır; yoksa tek kutu kalır. */}
+                {hasPin ? (
+                  <Input
+                    type="password"
+                    value={oldPin}
+                    onChange={(event) => setOldPin(event.target.value)}
+                    placeholder={t('censor.pinOldPlaceholder')}
+                    className="h-9 w-40 font-mono"
+                    data-censor-pin-old
+                  />
+                ) : null}
+                <Input
+                  type="password"
+                  value={pin}
+                  onChange={(event) => setPin(event.target.value)}
+                  onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); savePin(); } }}
+                  placeholder={hasPin ? t('censor.pinNewPlaceholder') : t('censor.pinSetPlaceholder')}
+                  className={cn('h-9 font-mono', hasPin ? 'w-40' : 'w-52')}
+                  data-censor-pin-input
+                />
+              </>
+            )}
+            {locked ? (
+              <Button size="sm" variant="surface" onClick={() => run('unlock', () => api.censor.unlock(pin.trim()), t('censor.unlockedToast')).then(() => setPin(''))} disabled={Boolean(busy) || !pin.trim()} data-censor-pin-unlock>
+                <Icon name={busy === 'unlock' ? 'loader' : 'key'} size={14} className={busy === 'unlock' ? 'animate-spin' : ''} />
+                {t('censor.pinUnlock')}
+              </Button>
+            ) : (
+              <Button size="sm" variant="surface" onClick={savePin} disabled={Boolean(busy) || !pin.trim()} data-censor-pin-save>
+                <Icon name={busy === 'pin' ? 'loader' : 'lock'} size={14} className={busy === 'pin' ? 'animate-spin' : ''} />
+                {hasPin ? t('censor.pinChange') : t('censor.pinSet')}
+              </Button>
+            )}
+            {hasPin && !locked ? (
+              <>
+                <Button size="sm" variant="ghost" onClick={() => run('lock', () => api.censor.lock(), t('censor.lockedToast'))} disabled={Boolean(busy)} data-censor-pin-lock>
+                  <Icon name="lock" size={14} />
+                  {t('censor.pinLockNow')}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => run('pinClear', () => api.censor.clearPin(pin.trim() || oldPin.trim()), t('censor.pinClearedToast')).then(() => { setPin(''); setOldPin(''); })} disabled={Boolean(busy)} data-censor-pin-clear>
+                  <Icon name="shield-x" size={14} />
+                  {t('censor.pinClear')}
+                </Button>
+              </>
+            ) : null}
+          </div>
+          <p className="text-[11.5px] leading-4 text-muted-foreground/85">{t('censor.pinHint')}</p>
+        </div>
+
+        {/* Tek JSON paketi: arkadaşla paylaşılabilir, ayar ve PIN içermez. */}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="surface" onClick={() => runPack('export')} disabled={Boolean(busy)} data-pack-export>
+            <Icon name={busy === 'export' ? 'loader' : 'download'} size={14} className={busy === 'export' ? 'animate-spin' : ''} />
+            {t('pack.export')}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => runPack('import')} disabled={Boolean(busy)} data-pack-import>
+            <Icon name={busy === 'import' ? 'loader' : 'upload'} size={14} className={busy === 'import' ? 'animate-spin' : ''} />
+            {t('pack.import')}
+          </Button>
+          {packLast ? <span className="text-[11.5px] text-muted-foreground" data-pack-last>{packLast}</span> : null}
+        </div>
+
+        <p className="rounded-lg bg-muted/25 px-3 py-2 text-[11.5px] leading-relaxed text-muted-foreground ring-1 ring-border/45">
+          {t('censor.footHint')}
+        </p>
+      </CardContent>
+      <Dialog open={confirmClear} onOpenChange={setConfirmClear}>
+        <DialogContent
+          title={t('censor.clear')}
+          description={t('censor.clearDesc', { count: rules.length })}
+          footer={(
+            <>
+              <Button variant="ghost" onClick={() => setConfirmClear(false)}>{t('common.cancel')}</Button>
+              <Button variant="destructive" onClick={() => run('clear', () => api.censor.clear(pin.trim() || undefined), t('censor.clearedToast')).then(() => setConfirmClear(false))} disabled={Boolean(busy)} data-censor-clear-confirm>
+                <Icon name={busy === 'clear' ? 'loader' : 'trash'} size={14} className={busy === 'clear' ? 'animate-spin' : ''} />
+                {t('censor.clearConfirm')}
+              </Button>
+            </>
+          )}
+        >
+          <div className="text-[12.5px] text-muted-foreground">{t('censor.clearWarn')}</div>
+        </DialogContent>
+      </Dialog>
     </Card>
   );
 }

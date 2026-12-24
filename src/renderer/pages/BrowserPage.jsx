@@ -3,12 +3,13 @@ import { motion } from 'framer-motion';
 import { toast } from 'sonner';
 import { api } from '../lib/api';
 import { useNovus } from '../lib/store';
+import { useRoute } from '../lib/router';
 import { cn } from '../lib/cn';
 import { useT } from '../lib/i18n';
 import { useOverlay, useOverlayCount } from '../lib/overlay';
 import { useFullscreen } from '../lib/fullscreen';
 import { fmtAgo, fmtBytes, localeTag, pct } from '../lib/format';
-import { EVENTS, listen, takeHistoryRequest } from '../lib/bus';
+import { EVENTS, listen, takeHistoryRequest, takeNotesRequest } from '../lib/bus';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Badge } from '../components/ui/badge';
@@ -34,6 +35,7 @@ import { TAB_LAYOUTS, TabDetachZone, TabRail, TabStrip, TabSwitcher, isTabLayout
  */
 export default function BrowserPage() {
   const t = useT();
+  const { navigate } = useRoute();
   const { browsers, settings, setSettings } = useNovus();
   const [fullscreen, setFullscreenUi] = useFullscreen();
   const [snapshot, setSnapshot] = useState({ tabs: [], activeId: null });
@@ -78,6 +80,25 @@ export default function BrowserPage() {
   const wsWrapRef = useRef(null);
   const wsInputRef = useRef(null);
   /*
+   * Notlar (1.4.0): sekmeye ya da bağlantıya iliştirilen kısa metinler. Panel geçmişle aynı kalıbı
+   * kullanır; kayıtlar main'de tutulur, süzgeç `notes:list` çağrısında uygulanır. `noteEdit` doluysa
+   * yazı alanı mevcut satırı günceller, boşsa etkin adrese yeni not yazar.
+   */
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [noteItems, setNoteItems] = useState([]);
+  const [noteQuery, setNoteQuery] = useState('');
+  const [noteText, setNoteText] = useState('');
+  const [noteEdit, setNoteEdit] = useState(null);
+  const notesWrapRef = useRef(null);
+  const notesInputRef = useRef(null);
+  /*
+   * Sansür (1.4.0): kart sekmenin adresini bilmez, bilmesi de gerekmez — main onu göndermez.
+   * Listeyi koruyan bir PIN varsa kart kendi içinde sorar; `censorStatus` yalnızca bu kartın
+   * ve uyarı satırlarının ihtiyaç duyduğu sayıları taşır.
+   */
+  const [censorStatus, setCensorStatus] = useState(null);
+  const [censorPin, setCensorPin] = useState('');
+  /*
    * Reklam engelleyici 2.0 (1.2.0): site başına izin listesi. Araç çubuğundaki kalkan, etkin sekmenin
    * alan adının izinli olup olmadığını gösterir; liste main'de tutulur ve her yanıtın içinde gelir.
    */
@@ -117,6 +138,8 @@ export default function BrowserPage() {
     try { return new URL(url).hostname.toLowerCase(); } catch { return ''; }
   })();
   const siteAllowed = Boolean(activeHost) && adblockInfo.allowlist.some((entry) => activeHost === entry || activeHost.endsWith(`.${entry}`));
+  /* Sansür kartı (1.4.0): PIN kuruluysa ve liste bu oturumda henüz açılmadıysa kart girdi satırı gösterir. */
+  const censorLocked = Boolean(censorStatus?.hasPin) && Boolean(censorStatus?.locked);
 
   const readBoost = useCallback(() => {
     api.audio.status().then(setBoost).catch(() => {});
@@ -166,6 +189,31 @@ export default function BrowserPage() {
     else showWorkspaces();
   }, [wsOpen, showWorkspaces]);
 
+  /* Sansür durumu (1.4.0): kural sayısı, PIN ve günlük limitler tek çağıda gelir. */
+  const readCensor = useCallback(async () => {
+    const res = await api.censor.status().catch(() => null);
+    if (res) setCensorStatus(res);
+  }, []);
+
+  const readNotes = useCallback(async (query = '') => {
+    const res = await api.notes.list(query).catch(() => null);
+    if (res?.items) setNoteItems(res.items);
+  }, []);
+
+  const showNotes = useCallback(() => {
+    setNotesOpen(true);
+    setNoteQuery('');
+    setNoteEdit(null);
+    setNoteText('');
+    readNotes('');
+    requestAnimationFrame(() => notesInputRef.current?.focus());
+  }, [readNotes]);
+
+  const toggleNotes = useCallback(() => {
+    if (notesOpen) setNotesOpen(false);
+    else showNotes();
+  }, [notesOpen, showNotes]);
+
   /* Ctrl+Shift+T (1.3.0): son kapanan sekmeyi geri açar; boş yığın bilgi, sınır hatası uyarı verir. */
   const reopenClosed = useCallback(async () => {
     const res = await api.tabs.reopenClosed().catch(() => null);
@@ -189,6 +237,11 @@ export default function BrowserPage() {
 
   /* İzin listesi main'de tutulur; sayfa açılınca bir kez okunur, sonraki her değişiklik yanıtla gelir. */
   useEffect(readAdblock, [readAdblock]);
+
+  /* Sansür listesi de main'de durur (1.4.0): kart açılınca ve her eylemden sonra tazelenir.
+     `readCensor` async olduğu için doğrudan verilemez — dönen söz React'e temizleme işlevi
+     olarak görünür ve sayfa kapanırken "is not a function" ile ağacı devirir. */
+  useEffect(() => { readCensor(); }, [readCensor]);
 
   /* Site kalkanı (1.2.0): izin listesini çevirir ve sayfayı tazeler, böylece değişiklik bir sonraki
      yüklemede değil hemen görünür olur. */
@@ -326,13 +379,19 @@ export default function BrowserPage() {
       if (current && !editingRef.current && !typedRef.current) setAddress(current.url === 'about:blank' ? '' : current.url);
     });
     const offError = api.tabs.onError(({ message }) => toast.error(t('brw.errorToast', { message })));
+    /* Sansürlenen sekme (1.4.0): süre limiti ya da yeni bir kural sayfayı kapattığında satırın dili. */
+    const offCensored = api.tabs.onCensored(({ by }) => {
+      toast.info(by === 'time' ? t('censor.timeToast') : t('censor.appliedToast'));
+      readCensor();
+    });
     // Attaching/detaching the native view belongs to AppShell: it also has to happen
     // when a popup opens, and this page unmounts before that effect can be raced.
     return () => {
       off?.();
       offError?.();
+      offCensored?.();
     };
-  }, [refresh, t]);
+  }, [refresh, t, readCensor]);
 
   useEffect(() => {
     const node = hostRef.current;
@@ -501,6 +560,115 @@ export default function BrowserPage() {
     if (res?.ok) toast.success(t('ws.removed'));
   };
 
+  /*
+   * Sansür eylemleri (1.4.0). Sekme adresi arayüzde olmadığı için her iki yol da sekme kimliği
+   * üzerinden yürür: `censorTab` açık adresi listeye yazar ve kartı açar, `uncensorTab` kuralı
+   * düşürüp sayfayı yeniden kurar. PIN kuruluyysa reddi main söyler; kart o anda girdi gösterir.
+   */
+  const censorActiveTab = async (id = null) => {
+    const res = await api.tabs.censorTab(id ?? undefined).catch(() => null);
+    if (!res) return;
+    if (res.error) {
+      toast.error(res.error);
+      return;
+    }
+    if (res.already) toast.info(t('censor.alreadyToast'));
+    else toast.info(res.message || (res.host ? t('censor.hostToast', { host: res.host }) : t('censor.appliedToast')));
+    readCensor();
+    setTimeout(refresh, 120);
+  };
+
+  const releaseCensorTab = async (id = null) => {
+    const res = await api.tabs.uncensorTab(id ?? active?.id, censorPin || undefined).catch(() => null);
+    readCensor();
+    if (res?.error) {
+      toast.error(res.error);
+      setTimeout(refresh, 120);
+      return;
+    }
+    setCensorPin('');
+    toast.success(t('censor.releasedToast'));
+    setTimeout(refresh, 150);
+  };
+
+  /** Gizli sekme (1.4.0): aynı adresi geçmişe yazmadan açar; adres yoksa boş gelir. */
+  const newPrivateTab = async (url = '') => {
+    const res = await api.tabs.createPrivate(url || 'about:blank').catch(() => null);
+    if (res?.error) {
+      toast.error(res.error);
+      return;
+    }
+    typedRef.current = false;
+    toast.info(t('brw.privateToast'));
+    setTimeout(refresh, 120);
+  };
+
+  /* Not kaydet (1.4.0): düzenleme satırı günceller, yeni metin etkin sekmenin adresine iliştirilir. */
+  const saveNote = async () => {
+    const text = noteText.trim();
+    if (!text) {
+      toast.error(t('note.errEmpty'));
+      return;
+    }
+    const res = noteEdit
+      ? await api.notes.update(noteEdit, text).catch(() => null)
+      : await api.notes.add({ text, url: active?.url ?? '', title: active?.title ?? '' }).catch(() => null);
+    if (!res) return;
+    if (res.error) {
+      toast.error(res.error);
+      return;
+    }
+    if (res.items) setNoteItems(res.items);
+    setNoteText('');
+    setNoteEdit(null);
+    toast.success(noteEdit ? t('note.updated') : t('note.saved'));
+    setTimeout(refresh, 120);
+  };
+
+  const editNote = (row) => {
+    setNoteEdit(row.id);
+    setNoteText(row.text);
+    requestAnimationFrame(() => notesInputRef.current?.focus());
+  };
+
+  const removeNote = async (id) => {
+    setNoteItems((prev) => prev.filter((row) => row.id !== id));
+    if (noteEdit === id) {
+      setNoteEdit(null);
+      setNoteText('');
+    }
+    const res = await api.notes.remove(id).catch(() => null);
+    if (res?.items) setNoteItems(res.items);
+    if (res?.ok) {
+      toast.success(t('note.removed'));
+      /* Şerit rozeti sekmenin adresinden hesaplanır: son not düşünce de tazelenmesi gerekir. */
+      setTimeout(refresh, 120);
+    }
+  };
+
+  const clearNotes = async () => {
+    const res = await api.notes.clear().catch(() => null);
+    if (res?.ok) {
+      setNoteItems([]);
+      setNoteEdit(null);
+      setNoteText('');
+      toast.success(t('note.cleared'));
+      setTimeout(refresh, 120);
+    }
+  };
+
+  /** Not satırı tıklanınca adres etkin sekmede açılır; sansürlüyse main kartı gösterir. */
+  const openNoteRow = async (row) => {
+    if (!row.url) return;
+    setNotesOpen(false);
+    typedRef.current = false;
+    const res = snapshot.activeId
+      ? await api.tabs.navigate(row.url).catch(() => null)
+      : await api.tabs.create(row.url, { activate: true }).catch(() => null);
+    if (res?.error) toast.error(res.error);
+    setTimeout(refresh, 150);
+  };
+
   /* Sayfadan çıkınca vurgu asılı kalmasın. */
   useEffect(() => () => {
     api.tabs.stopFind('clearSelection').catch(() => {});
@@ -629,6 +797,22 @@ export default function BrowserPage() {
   }, [wsOpen]);
   useOverlay(wsOpen, 'workspaces');
 
+  /* Not paneli (1.4.0): geçmişle aynı kapatma yolları — dışarı tıklama ve Escape. */
+  useEffect(() => {
+    if (!notesOpen) return undefined;
+    const onPointer = (event) => {
+      if (notesWrapRef.current && !notesWrapRef.current.contains(event.target)) setNotesOpen(false);
+    };
+    const onKey = (event) => { if (event.key === 'Escape') setNotesOpen(false); };
+    window.addEventListener('pointerdown', onPointer);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onPointer);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [notesOpen]);
+  useOverlay(notesOpen, 'notes');
+
   /*
    * Geçmiş ve kapanan sekme (1.3.0): Ctrl+H paneli açar/kapatır, Ctrl+Shift+T son kapanan sekmeyi
    * geri getirir. Uygulama menüsünün hızlandırıcıları `menu:history` / `menu:reopenTab` ile aynı
@@ -658,6 +842,38 @@ export default function BrowserPage() {
       offHistory?.();
     };
   }, [toggleHistory, reopenClosed, showHistory]);
+
+  /*
+   * Gizli sekme ve sansür (1.4.0): Ctrl+Shift+P adresi geçmişe yazmadan açar, Ctrl+Shift+X açık
+   * sekmeyi listeye alır. Uygulama menüsü aynı kanalları `menu:invoke` ile düşürür; gömülü sayfa
+   * odakta iken menü hızlandırıcısı çalışmadığı için burada da yakalanır.
+   */
+  useEffect(() => {
+    const onKey = (event) => {
+      const mod = event.ctrlKey || event.metaKey;
+      if (!mod || !event.shiftKey || event.altKey) return;
+      const key = String(event.key).toLowerCase();
+      if (key === 'p') {
+        event.preventDefault();
+        newPrivateTab('');
+      } else if (key === 'x') {
+        event.preventDefault();
+        censorActiveTab(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  /* Not paneli isteği (1.4.0): palet komutu sayfa daha bağlanmadan gelirse bayrak bekletir. */
+  useEffect(() => {
+    const offNotes = listen(EVENTS.notes, () => {
+      takeNotesRequest();
+      showNotes();
+    });
+    if (takeNotesRequest()) showNotes();
+    return () => offNotes?.();
+  }, [showNotes]);
 
   const dlItems = downloads.items ?? [];
   const dlLive = dlItems.filter((item) => item.state === 'progressing' || item.state === 'paused' || item.state === 'interrupted').length;
@@ -700,13 +916,16 @@ export default function BrowserPage() {
     event.stopPropagation();
     setMenu({
       x: Math.min(event.clientX, window.innerWidth - 230),
-      y: Math.min(event.clientY, window.innerHeight - 376),
+      y: Math.min(event.clientY, window.innerHeight - 424),
       id: tab.id,
       url: tab.url,
       detached: Boolean(tab.detached),
       pinned: Boolean(tab.pinned),
       muted: Boolean(tab.muted),
       sleeping: Boolean(tab.sleeping),
+      /* 1.4.0: sansürlü satırın adresi yoktur; menü de onu istemez. */
+      censored: Boolean(tab.censored),
+      private: Boolean(tab.private),
     });
   };
 
@@ -775,6 +994,21 @@ export default function BrowserPage() {
         else toast.info(t('brw.sleptToast'));
         break;
       }
+      case 'censor':
+        /* Sansür (1.4.0): sekmenin adresi listeye alınır, sayfa yerine uyarı kartı gelir. */
+        await censorActiveTab(target);
+        break;
+      case 'uncensor':
+        await releaseCensorTab(target);
+        break;
+      case 'note':
+        /* Not (1.4.0): menü kapanır, panel açılır; yazı alanı etkin adres için hazır gelir. */
+        setTimeout(() => showNotes(), 0);
+        break;
+      case 'private':
+        /* Gizli sekme (1.4.0): aynı adresi geçmişe yazmadan yeniden açar. */
+        await newPrivateTab(menu?.url && !menu?.censored ? menu.url : '');
+        break;
       case 'close':
         await api.tabs.close(target);
         break;
@@ -998,6 +1232,145 @@ export default function BrowserPage() {
     </div>
   ) : null;
 
+  /*
+   * Not paneli (1.4.0): üstte yazı alanı (yeni not ya da düzenleme), altta kayıtlı satırlar.
+   * Panel geçmişle aynı kalıbı kullanır: DOM üstünde popover, overlay sayacı gömülü sayfayı kenara alır.
+   */
+  const noteRows = noteItems ?? [];
+  const notesPanel = notesOpen ? (
+    <div
+      data-notes-panel
+      className="absolute right-0 top-[calc(100%+6px)] z-50 w-[400px] overflow-hidden rounded-xl bg-popover shadow-xl ring-1 ring-border/70"
+      onPointerDown={(event) => event.stopPropagation()}
+    >
+      <div className="flex items-center gap-2 border-b border-border/60 px-3 py-2">
+        <Icon name="notebook" size={14} className="text-muted-foreground" />
+        <span className="text-[13px] font-medium">{t('note.title')}</span>
+        <Badge variant="muted" data-notes-count>{t('note.count', { count: noteRows.length })}</Badge>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="ml-auto h-7 px-2 text-[12px]"
+          onClick={clearNotes}
+          disabled={!noteRows.length}
+          data-notes-clear
+        >
+          {t('note.clear')}
+        </Button>
+      </div>
+      <div className="border-b border-border/60 px-3 py-2">
+        <div className="flex items-center gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md bg-muted/40 px-2 ring-1 ring-border/50">
+            <Icon name={noteEdit ? 'pencil' : 'notebook-pen'} size={13} className="shrink-0 text-muted-foreground" />
+            <input
+              ref={notesInputRef}
+              value={noteText}
+              onChange={(event) => setNoteText(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  saveNote();
+                } else if (event.key === 'Escape' && noteEdit) {
+                  event.preventDefault();
+                  setNoteEdit(null);
+                  setNoteText('');
+                }
+              }}
+              maxLength={2000}
+              placeholder={noteEdit ? t('note.editPlaceholder') : t('note.placeholder')}
+              aria-label={noteEdit ? t('note.editPlaceholder') : t('note.placeholder')}
+              className="h-7 w-full bg-transparent text-[12.5px] outline-none placeholder:text-muted-foreground/70"
+              data-note-input
+            />
+          </div>
+          <Button size="sm" variant="brand" className="h-7 shrink-0 px-2.5 text-[12px]" onClick={saveNote} disabled={!noteText.trim()} data-note-save>
+            {noteEdit ? t('note.update') : t('note.save')}
+          </Button>
+          {noteEdit ? (
+            <Button size="sm" variant="ghost" className="h-7 shrink-0 px-2.5 text-[12px]" onClick={() => { setNoteEdit(null); setNoteText(''); }} data-note-cancel>
+              {t('note.cancelEdit')}
+            </Button>
+          ) : null}
+        </div>
+        <div className="mt-1.5 text-[11px] text-muted-foreground" data-note-target>
+          {noteEdit ? t('note.editHint') : t('note.hint', { title: active?.title || active?.url || t('brw.noTabs') })}
+        </div>
+      </div>
+      <div className="border-b border-border/60 px-3 py-1.5">
+        <div className="flex items-center gap-1.5 rounded-md bg-muted/40 px-2 ring-1 ring-border/50">
+          <Icon name="search" size={13} className="shrink-0 text-muted-foreground" />
+          <input
+            value={noteQuery}
+            onChange={(event) => {
+              const next = event.target.value;
+              setNoteQuery(next);
+              readNotes(next);
+            }}
+            placeholder={t('note.searchPlaceholder')}
+            aria-label={t('note.searchPlaceholder')}
+            className="h-7 w-full bg-transparent text-[12.5px] outline-none placeholder:text-muted-foreground/70"
+            data-notes-search
+          />
+        </div>
+      </div>
+      {noteRows.length ? (
+        <div className="max-h-[320px] overflow-y-auto p-1.5">
+          {noteRows.map((row) => (
+            <div key={row.id} data-note-row data-note-id={row.id} className="group rounded-lg px-1 py-1.5 hover:bg-accent/40">
+              <div className="flex items-start gap-2">
+                <button
+                  type="button"
+                  onClick={() => openNoteRow(row)}
+                  disabled={!row.url}
+                  className="min-w-0 flex-1 text-left disabled:cursor-default"
+                  title={row.url || t('note.noLink')}
+                  data-note-open
+                >
+                  <span className="block text-[12.5px] leading-snug text-foreground">{row.text}</span>
+                  <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <SiteLogo url={row.url} title={row.host || row.url || '?'} size={12} />
+                    <span className="truncate">{row.host || row.url || t('note.tabOnly')}</span>
+                    <span className="tabular-nums">{fmtAgo(row.at)}</span>
+                  </span>
+                </button>
+                <span className="flex shrink-0 items-center gap-0.5">
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    className="size-6 shrink-0 rounded-md opacity-0 group-hover:opacity-100"
+                    onClick={() => editNote(row)}
+                    aria-label={t('note.editAria')}
+                    title={t('note.editAria')}
+                    data-note-edit
+                  >
+                    <Icon name="pencil" size={12} />
+                  </Button>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    className="size-6 shrink-0 rounded-md opacity-0 group-hover:opacity-100"
+                    onClick={() => removeNote(row.id)}
+                    aria-label={t('note.removeAria')}
+                    title={t('note.removeAria')}
+                    data-note-remove
+                  >
+                    <Icon name="trash" size={12} />
+                  </Button>
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="px-4 py-6 text-center" data-notes-empty>
+          <Icon name="notebook" size={20} className="mx-auto mb-2 text-muted-foreground/70" />
+          <div className="text-[13px] text-foreground">{noteQuery.trim() ? t('note.noMatch') : t('note.empty')}</div>
+          <div className="mt-1 text-[11.5px] text-muted-foreground">{t('note.emptyHint')}</div>
+        </div>
+      )}
+    </div>
+  ) : null;
+
   const dlPanel = dlOpen ? (
     <div
       data-downloads-panel
@@ -1207,6 +1580,21 @@ export default function BrowserPage() {
           </Button>
         </Tooltip>
       ))}
+      {/*
+        Sansürlü sekme (1.4.0): adres satırı boş kalır — main adresi göndermez — ve yanındaki rozet
+        uyarıyı söyler. Satır yazmaya açık kalır: yeni bir adres kurulur, sekme sansürden çıkar.
+      */}
+      {active?.censored ? (
+        <span
+          data-censor-bar
+          data-censor-by={active.censoredBy || 'rule'}
+          title={active.censoredBy === 'time' ? t('censor.timeTip') : t('censor.ruleTip')}
+          className="flex h-8 shrink-0 items-center gap-1 rounded-md bg-destructive/15 px-2 text-[11.5px] text-destructive ring-1 ring-destructive/40"
+        >
+          <Icon name="shield-ban" size={13} />
+          {active.censoredBy === 'time' ? t('censor.barTime') : t('censor.bar')}
+        </span>
+      ) : null}
       <Input
         value={address}
         onChange={(event) => { typedRef.current = true; setAddress(event.target.value); }}
@@ -1221,9 +1609,10 @@ export default function BrowserPage() {
             refresh();
           }
         }}
-        placeholder={t('brw.addressPlaceholder')}
+        placeholder={active?.censored ? t('censor.barPlaceholder') : t('brw.addressPlaceholder')}
         className="h-8 flex-1 text-[13px]"
         data-tab-url
+        data-url-censored={active?.censored ? '1' : '0'}
       />
       <Button size="sm" variant="brand" onClick={() => act('go')}>{t('brw.go')}</Button>
       <div className="flex items-center gap-0.5 text-[13px]">
@@ -1321,6 +1710,18 @@ export default function BrowserPage() {
           ) : null}
         </div>
       ) : null}
+      {/* Gizli sekme (1.4.0): Ctrl+Shift+P ile aynı yol; yeni sekme geçmişe yazmaz. */}
+      <Tooltip content={t('brw.privateTip')}>
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          onClick={() => newPrivateTab('')}
+          aria-label={t('brw.privateTip')}
+          data-private-toggle
+        >
+          <Icon name="eye-off" size={15} />
+        </Button>
+      </Tooltip>
       {/* Göz atma geçmişi (1.3.0): Ctrl+H ile aynı panel; panel açıkken sayfa overlay sayacıyla kenara alınır. */}
       <div className="relative shrink-0" ref={histWrapRef}>
         <Tooltip content={t('hist.toggleAria')}>
@@ -1350,6 +1751,21 @@ export default function BrowserPage() {
           </Button>
         </Tooltip>
         {wsPanel}
+      </div>
+      {/* Notlar (1.4.0): adrese iliştirilmiş kısa metinler; panel açıkken sayfa kenara alınır. */}
+      <div className="relative shrink-0" ref={notesWrapRef}>
+        <Tooltip content={t('note.toggleAria')}>
+          <Button
+            size="icon-sm"
+            variant={notesOpen ? 'brand' : 'ghost'}
+            onClick={toggleNotes}
+            aria-label={t('note.toggleAria')}
+            data-notes-toggle
+          >
+            <Icon name="notebook" size={15} />
+          </Button>
+        </Tooltip>
+        {notesPanel}
       </div>
       {/* İndirme yöneticisi (1.2.0): badge + panel; panel açıkken sayfa overlay sayacıyla kenara alınır. */}
       <div className="relative shrink-0" ref={dlWrapRef}>
@@ -1403,7 +1819,7 @@ export default function BrowserPage() {
           <motion.div className="h-full w-1/3 brand-gradient" animate={{ x: ['-100%', '300%'] }} transition={{ repeat: Infinity, duration: 1.1, ease: 'easeInOut' }} />
         </div>
       ) : null}
-      {overlays > 0 && tabs.length ? (
+      {overlays > 0 && tabs.length && !active?.censored ? (
         <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center">
           <motion.span
             initial={{ opacity: 0 }}
@@ -1414,6 +1830,77 @@ export default function BrowserPage() {
             <Icon name="info" size={13} />
             {t('brw.parkedNote')}
           </motion.span>
+        </div>
+      ) : null}
+      {/*
+        Sansür kartı (1.4.0): sekmenin görünümü main'de kapatıldığı için bu alan boş kalır; kart
+        sayfanın ve adresin yerine geçer. Liste PIN ile korunuyorsa kart kendi girdi satırını açar.
+      */}
+      {active?.censored ? (
+        <div data-censor-card data-censor-by={active.censoredBy || 'rule'} className="absolute inset-0 z-20 grid place-items-center bg-card/95 p-6">
+          <motion.div
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="w-full max-w-[460px] rounded-2xl bg-popover/85 p-5 shadow-[0_30px_70px_-30px_rgb(0_0_0/0.9)] ring-1 ring-border/70"
+          >
+            <div className="flex items-start gap-3">
+              <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-destructive/15 text-destructive ring-1 ring-destructive/40">
+                <Icon name="shield-ban" size={20} />
+              </span>
+              <div className="min-w-0">
+                <div className="text-[15px] font-semibold text-foreground">{t('censor.cardTitle')}</div>
+                <p className="mt-1 text-[12.5px] leading-snug text-muted-foreground">
+                  {active.censoredBy === 'time' ? t('censor.cardTime') : t('censor.cardRule')}
+                </p>
+              </div>
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-1.5">
+              <Badge variant="muted" data-censor-count>{t('censor.rules', { count: censorStatus?.total ?? 0 })}</Badge>
+              {/* Süre limitiyse dakikayı değil yalnızca limiti anlatan etiket taşınır: kart adresi bilmez. */}
+              {active.censoredBy === 'time' ? (
+                <Badge variant="muted" data-censor-budget>{t('censor.budgetBadge')}</Badge>
+              ) : null}
+            </div>
+            {censorLocked ? (
+              <div className="mt-3 flex items-center gap-1.5">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md bg-muted/40 px-2 ring-1 ring-border/50">
+                  <Icon name="lock" size={13} className="shrink-0 text-muted-foreground" />
+                  <input
+                    type="password"
+                    value={censorPin}
+                    onChange={(event) => setCensorPin(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        releaseCensorTab(active.id);
+                      }
+                    }}
+                    inputMode="numeric"
+                    maxLength={8}
+                    placeholder={t('censor.pinPlaceholder')}
+                    aria-label={t('censor.pinAria')}
+                    className="h-7 w-full bg-transparent text-[12.5px] outline-none placeholder:text-muted-foreground/70"
+                    data-censor-pin
+                  />
+                </div>
+              </div>
+            ) : null}
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="brand" onClick={() => releaseCensorTab(active.id)} data-censor-release>
+                <Icon name="shield" size={14} />
+                {t('censor.release')}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => api.tabs.close(active.id)} data-censor-close>
+                <Icon name="close" size={14} />
+                {t('censor.closeTab')}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => navigate('settings')} data-censor-settings>
+                <Icon name="settings" size={14} />
+                {t('censor.openSettings')}
+              </Button>
+            </div>
+            <p className="mt-2 text-[11px] leading-snug text-muted-foreground/80">{t('censor.cardHint')}</p>
+          </motion.div>
         </div>
       ) : null}
     </div>
@@ -1477,6 +1964,8 @@ export default function BrowserPage() {
   const menuPinned = Boolean(menuTab?.pinned ?? menu?.pinned);
   const menuMuted = Boolean(menuTab?.muted ?? menu?.muted);
   const menuSleeping = Boolean(menuTab?.sleeping ?? menu?.sleeping);
+  const menuCensored = Boolean(menuTab?.censored ?? menu?.censored);
+  const menuPrivate = Boolean(menuTab?.private ?? menu?.private);
   const menuItems = [
     { id: 'activate', label: detachedTarget ? t('brw.menuFocusDetached') : t('brw.menuActivate'), icon: 'window' },
     { id: 'duplicate', label: t('brw.menuDuplicate'), icon: 'copy' },
@@ -1494,6 +1983,14 @@ export default function BrowserPage() {
       : { id: 'mute', label: t('tab.mute'), icon: 'volume' },
     /* Uyuyan sekmeler (1.3.0): arka plandaki sekme elle uyutulur; etkin ve ayrı penceredeki sekme muaf. */
     ...(menuSleeping || menu?.id === snapshot.activeId || detachedTarget ? [] : [{ id: 'sleep', label: t('brw.menuSleep'), icon: 'moon' }]),
+    /* Sansür (1.4.0): adres listedeyken satırda artık "listeden çıkar" yazar. İki dal da dizi
+       döner: `...` olmadan dizi menü listesinin içine gömülür ve satır hiç çizilmez. */
+    ...(menuCensored
+      ? [{ id: 'uncensor', label: t('brw.menuUncensor'), icon: 'shield' }]
+      : (menuTab?.url && /^https?:\/\//i.test(menuTab.url) ? [{ id: 'censor', label: t('brw.menuCensor'), icon: 'shield-ban' }] : [])),
+    /* Not ve gizli sekme (1.4.0): sansürlü satırın adresi görünmediği için not eklenmez. */
+    ...(menuCensored ? [] : [{ id: 'note', label: t('brw.menuNote'), icon: 'notebook' }]),
+    ...(menuCensored || menuPrivate ? [] : [{ id: 'private', label: t('brw.menuPrivate'), icon: 'eye-off' }]),
     { id: 'sep', label: '', icon: '' },
     ...(menuPinned ? [] : [{ id: 'close', label: t('brw.menuClose'), icon: 'close' }]),
     { id: 'close-others', label: t('brw.menuCloseOthers'), icon: 'minimize' },
@@ -1591,7 +2088,18 @@ function FooterHint({ active, layout }) {
         <span className="text-muted-foreground/50">·</span>
         <span>{t('brw.middleClose')}</span>
       </span>
-      {active ? <Badge variant="muted" className="max-w-[32%] truncate">{active.url}</Badge> : null}
+      {/* Sansürlü sekme (1.4.0): alt bilgi de adresi değil uyarıyı taşır. */}
+      {active ? (
+        <Badge
+          variant="muted"
+          className="max-w-[32%] truncate"
+          data-url-badge={active.censored ? 'censored' : 'open'}
+        >
+          {active.censored
+            ? (active.censoredBy === 'time' ? t('tab.censoredTimeTitle') : t('tab.censoredTitle'))
+            : active.url}
+        </Badge>
+      ) : null}
     </div>
   );
 }

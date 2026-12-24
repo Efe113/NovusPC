@@ -18,6 +18,7 @@ export const SETTINGS_CARDS = [
   { id: 'tray', keys: ['set.trayTitle', 'set.trayDesc', 'set.trayHide', 'set.trayReport'], words: ['tray minimize close notify report tepsi küçült kapat bildirim rapor'] },
   { id: 'session', keys: ['session.title', 'session.desc', 'session.toggle'], words: ['session restore tabs startup oturum geri yükleme sekmeler'] },
   { id: 'sleep', keys: ['sleep.title', 'sleep.desc', 'sleep.row'], words: ['sleep sleeping idle memory ram uyku uyuyan boşta bellek'] },
+  { id: 'censor', keys: ['censor.title', 'censor.desc', 'censor.row', 'censor.budget', 'censor.pinHint', 'pack.export', 'pack.import'], words: ['censor censorship blocked block private pin lock budget limit time notes pack json sansür sansürlü engelleme gizli kısıtlama pin kilidi süre limiti günlük not paketi'] },
   { id: 'language', keys: ['lang.cardTitle', 'lang.cardDesc', 'lang.name.tr', 'lang.name.en'], words: ['language locale turkish english dil türkçe ingilizce'] },
   { id: 'engines', keys: ['eng.title', 'eng.desc', 'eng.search', 'eng.add'], words: ['search engine engines google bing duckduckgo arama motoru motorları'] },
   { id: 'backup', keys: ['set.backupTitle', 'set.backupDesc', 'set.export', 'set.import', 'set.report'], words: ['backup export import report json yedek dışa aktar içe aktar rapor'] },

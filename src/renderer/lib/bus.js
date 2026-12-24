@@ -25,6 +25,8 @@ export const EVENTS = {
   refreshAll: 'novus:refresh-all',
   /* Göz atma geçmişi paneli (1.3.0): menü hızlandırıcısı tarayıcı sayfasına bunu yollar. */
   history: 'novus:history',
+  /* Not paneli (1.4.0): palet komutu ve sekme menüsü tarayıcı sayfasında aynı paneli açar. */
+  notes: 'novus:notes',
 };
 
 /*
@@ -41,5 +43,19 @@ export function requestHistoryOpen() {
 export function takeHistoryRequest() {
   const pending = pendingHistory;
   pendingHistory = false;
+  return pending;
+}
+
+/* Not paneli için aynı desen (1.4.0): sayfa daha bağlanmadan gelen istek bayrakta bekler. */
+let pendingNotes = false;
+
+export function requestNotesOpen() {
+  pendingNotes = true;
+  emit(EVENTS.notes);
+}
+
+export function takeNotesRequest() {
+  const pending = pendingNotes;
+  pendingNotes = false;
   return pending;
 }

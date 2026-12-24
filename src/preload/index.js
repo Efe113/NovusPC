@@ -84,9 +84,16 @@ const bridge = {
     stopFind: (action) => ipcRenderer.invoke('tabs:stopFind', { action }),
     /* 1.3.0: Ctrl+Shift+T son kapanan sekmeyi geri açar. */
     reopenClosed: () => ipcRenderer.invoke('tabs:reopenClosed'),
+    /* 1.4.0: sekmeyi sansürle / sansürünü kaldır. Adres arayüzde olmadığı için yalnızca id gider. */
+    censorTab: (id) => ipcRenderer.invoke('tabs:censor', { id }),
+    uncensorTab: (id, pin) => ipcRenderer.invoke('tabs:uncensor', { id, pin }),
+    /* 1.4.0: gizli sekme — geçmişe, kapanan sekme yığına ve oturuma yazmaz. */
+    createPrivate: (url) => ipcRenderer.invoke('tabs:create', { url, options: { private: true, activate: true } }),
     onFound: on('tabs:found'),
     onChanged: on('tabs:changed'),
     onError: on('tabs:error'),
+    /* 1.4.0: süre limiti ya da kural bir sekmeyi kapattığında gelir (bildirim satırı için). */
+    onCensored: on('tabs:censored'),
   },
 
   /** Göz atma geçmişi (1.3.0): kayıtları süzerek listele, tek satırı kaldır, hepsini sil. */
@@ -102,6 +109,38 @@ const bridge = {
     save: (name) => ipcRenderer.invoke('workspaces:save', { name }),
     apply: (id, mode) => ipcRenderer.invoke('workspaces:apply', { id, mode }),
     remove: (id) => ipcRenderer.invoke('workspaces:remove', { id }),
+  },
+
+  /**
+   * Sansür sistemi (1.4.0): liste, günlük süre limiti ve PIN kapısı. Kısıtlama eklemek serbest,
+   * kaldırmak `pin` ister (PIN kurulmuşsa).
+   */
+  censor: {
+    status: () => ipcRenderer.invoke('censor:status'),
+    add: (url) => ipcRenderer.invoke('censor:add', { url }),
+    remove: (id, pin) => ipcRenderer.invoke('censor:remove', { id, pin }),
+    clear: (pin) => ipcRenderer.invoke('censor:clear', { pin, confirm: true }),
+    setEnabled: (value, pin) => ipcRenderer.invoke('censor:setEnabled', { value, pin }),
+    setPin: (pin, old) => ipcRenderer.invoke('censor:setPin', { pin, old }),
+    clearPin: (pin) => ipcRenderer.invoke('censor:clearPin', { pin }),
+    unlock: (pin) => ipcRenderer.invoke('censor:unlock', { pin }),
+    lock: () => ipcRenderer.invoke('censor:lock'),
+    setBudget: (host, minutes, pin) => ipcRenderer.invoke('censor:setBudget', { host, minutes, pin }),
+  },
+
+  /** Notlar (1.4.0): sekmeye ya da bağlantıya iliştirilen kısa metinler. */
+  notes: {
+    list: (query, host) => ipcRenderer.invoke('notes:list', { query, host }),
+    add: (payload) => ipcRenderer.invoke('notes:add', payload),
+    update: (id, text) => ipcRenderer.invoke('notes:update', { id, text }),
+    remove: (id) => ipcRenderer.invoke('notes:remove', { id }),
+    clear: () => ipcRenderer.invoke('notes:clear'),
+  },
+
+  /** Tarayıcı paketi (1.4.0): çalışma alanları + sansür listesi + notlar tek JSON dosyası. */
+  pack: {
+    export: (file) => ipcRenderer.invoke('pack:export', { file }),
+    import: (file) => ipcRenderer.invoke('pack:import', { file }),
   },
 
   boost: {

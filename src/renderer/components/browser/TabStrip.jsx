@@ -35,9 +35,14 @@ export const isTabLayout = (value) => TAB_LAYOUTS.some((layout) => layout.id ===
 /** Plain helper (not a component) — every caller uses `TabTitle(tab)` directly. */
 function TabTitle(tab) {
   if (!tab) return tNow('tab.untitled');
+  /* Sansürlü sekme (1.4.0): main adresi ve başlığı göndermez, satır uyarıyı yazar. */
+  if (tab.censored) return tab.censoredBy === 'time' ? tNow('tab.censoredTimeTitle') : tNow('tab.censoredTitle');
   if (tab.crashed) return `${tab.title || tNow('tab.word')} (${tNow('tab.crashed')})`;
   return tab.title || tNow('tab.untitled');
 }
+
+/** Adresin göründüğü her yer (ipucu, dikey şerit, geçiş paneli) bu tek kapıdan geçer. */
+const tabAddress = (tab) => (tab?.censored ? tNow('tab.censoredAddress') : tab?.url ?? '');
 
 function TabIcon({ tab, size = 15 }) {
   if (tab.loading) return <Icon name="loader" size={size} className="animate-spin text-primary" />;
@@ -184,6 +189,84 @@ function SleepChip({ compact = false }) {
   );
 }
 
+/**
+ * Sansürlü sekme işareti (1.4.0): sekme şeritte kalır ama sayfa hiç yüklenmez; satır adres
+ * yerine uyarıyı yazar. `by` 'rule' listeden, 'time' günlük sürenin dolmasından gelir.
+ */
+function CensorChip({ compact = false, by = 'rule' }) {
+  const tip = by === 'time' ? tNow('tab.censoredTimeTip') : tNow('tab.censoredTip');
+  if (compact) {
+    return (
+      <span
+        data-tab-censored-mark="1"
+        title={tip}
+        className="absolute -bottom-0.5 -right-0.5 z-10 grid size-3.5 place-items-center rounded-full bg-destructive/20 text-destructive ring-1 ring-destructive/60"
+      >
+        <Icon name="shield-ban" size={8} />
+      </span>
+    );
+  }
+  return (
+    <span
+      data-tab-censored-mark="1"
+      title={tip}
+      className="flex shrink-0 items-center gap-1 rounded-full bg-destructive/15 px-1.5 py-0.5 text-[10px] leading-none text-destructive ring-1 ring-destructive/40"
+    >
+      <Icon name="shield-ban" size={9} />
+      {by === 'time' ? tNow('tab.censoredTime') : tNow('tab.censored')}
+    </span>
+  );
+}
+
+/** Gizli sekme işareti (1.4.0): geçmişe, oturuma ve kapanan sekme yığına yazmaz. */
+function PrivateChip({ compact = false }) {
+  if (compact) {
+    return (
+      <span
+        data-tab-private-mark="1"
+        title={tNow('tab.privateTip')}
+        className="absolute -right-0.5 -top-0.5 z-10 grid size-3.5 place-items-center rounded-full bg-primary/20 text-primary ring-1 ring-primary/60"
+      >
+        <Icon name="eye-off" size={8} />
+      </span>
+    );
+  }
+  return (
+    <span
+      data-tab-private-mark="1"
+      title={tNow('tab.privateTip')}
+      className="flex shrink-0 items-center gap-1 rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] leading-none text-primary ring-1 ring-primary/40"
+    >
+      <Icon name="eye-off" size={9} />
+      {tNow('tab.private')}
+    </span>
+  );
+}
+
+/** Not işaret (1.4.0): bu adres için kayıtlı bir not var; metin main'de durur. */
+function NoteMark({ compact = false }) {
+  if (compact) {
+    return (
+      <span
+        data-tab-note-mark="1"
+        title={tNow('tab.noteTip')}
+        className="absolute -bottom-0.5 -right-0.5 z-10 grid size-3.5 place-items-center rounded-full bg-card text-muted-foreground ring-1 ring-border/70"
+      >
+        <Icon name="notebook" size={8} />
+      </span>
+    );
+  }
+  return (
+    <span
+      data-tab-note-mark="1"
+      title={tNow('tab.noteTip')}
+      className="grid size-4 shrink-0 place-items-center rounded bg-muted/60 text-muted-foreground ring-1 ring-border/60"
+    >
+      <Icon name="notebook" size={10} />
+    </span>
+  );
+}
+
 /** Middle mouse button closes the tab (browser convention); a pinned tab ignores it (1.2.0). */
 function auxClose(onClose, tab) {
   const id = tab.id;
@@ -269,12 +352,16 @@ function MuteButton({ tab, onMute, className }) {
   );
 }
 
-/** Sekme satırının 1.2.0 işaretleri: veri öznitelikleri testin ve stillerin ortak dili. */
+/** Sekme satırının işaretleri: veri öznitelikleri testin ve stillerin ortak dili. */
 function tabMarks(tab, activeId) {
   return {
     'data-tab-pinned': tab.pinned ? '1' : undefined,
     'data-tab-muted': tab.muted ? '1' : undefined,
     'data-tab-sleeping': tab.sleeping ? '1' : undefined,
+    /* 1.4.0: sansürlü, gizli ve notlu sekme şeritten de okunur. */
+    'data-tab-censored': tab.censored ? '1' : undefined,
+    'data-tab-private': tab.private ? '1' : undefined,
+    'data-tab-note': tab.note ? '1' : undefined,
     'data-tab-active': tab.id === activeId ? '1' : undefined,
   };
 }
@@ -350,7 +437,7 @@ export function TabStrip({ layout, tabs, activeId, onSelect, onClose, onNew, onM
       <div className="flex items-center gap-1.5">
         <div className="scrollbar-none flex items-center gap-1 overflow-x-auto rounded-lg bg-card/50 p-1 ring-1 ring-border/60">
           {tabs.map((tab) => (
-            <Tooltip key={tab.id} content={`${TabTitle(tab)}${tab.sleeping ? ` · ${tNow('tab.sleeping')}` : ''} · ${tab.url}`}>
+            <Tooltip key={tab.id} content={`${TabTitle(tab)}${tab.sleeping ? ` · ${tNow('tab.sleeping')}` : ''} · ${tabAddress(tab)}`}>
               <button
                 type="button"
                 data-tab-id={tab.id}
@@ -379,6 +466,10 @@ export function TabStrip({ layout, tabs, activeId, onSelect, onClose, onNew, onM
                   </span>
                 ) : null}
                 {tab.sleeping ? <SleepChip compact /> : null}
+                {/* 1.4.0: sansürlü ve notlu sekme simgenin köşesinden okunur. */}
+                {tab.censored ? <CensorChip compact by={tab.censoredBy} /> : null}
+                {tab.private ? <PrivateChip compact /> : null}
+                {!tab.censored && tab.note ? <NoteMark compact /> : null}
                 {tab.id === activeId ? (
                   <motion.span layoutId="tab-active" className="absolute inset-0 rounded-md bg-accent ring-1 ring-border/80" />
                 ) : null}
@@ -421,7 +512,7 @@ export function TabStrip({ layout, tabs, activeId, onSelect, onClose, onNew, onM
             {...auxClose(onClose, tab)}
             onClick={() => onSelect(tab.id)}
             onContextMenu={(event) => onContext?.(event, tab)}
-            title={`${TabTitle(tab)}\n${tab.url}\n${tNow('tab.dragTips')}`}
+            title={`${TabTitle(tab)}\n${tabAddress(tab)}\n${tNow('tab.dragTips')}`}
             className={cn(
               'group flex shrink-0 cursor-pointer items-center gap-2 text-[12.5px] transition-colors',
               chrome
@@ -444,6 +535,10 @@ export function TabStrip({ layout, tabs, activeId, onSelect, onClose, onNew, onM
             <TabIcon tab={tab} />
             <span className="max-w-[180px] truncate">{TabTitle(tab)}</span>
             {tab.sleeping ? <SleepChip /> : null}
+            {/* 1.4.0: sansürlü satır adres taşımaz, uyarı taşır. */}
+            {tab.censored ? <CensorChip by={tab.censoredBy} /> : null}
+            {tab.private ? <PrivateChip /> : null}
+            {!tab.censored && tab.note ? <NoteMark /> : null}
             {tab.detached ? <DetachedMark /> : null}
             <MuteButton tab={tab} onMute={onMute} />
             {tab.pinned
@@ -507,9 +602,12 @@ export function TabRail({ tabs, activeId, onSelect, onClose, onNew, onMove, onCo
             </span>
             <span className="min-w-0 flex-1 leading-tight">
               <span className="block truncate">{TabTitle(tab)}</span>
-              <span className="mt-0.5 block truncate text-[11px] opacity-60">{tab.url}</span>
+              <span className="mt-0.5 block truncate text-[11px] opacity-60">{tabAddress(tab)}</span>
             </span>
             {tab.sleeping ? <SleepChip compact /> : null}
+            {tab.censored ? <CensorChip compact by={tab.censoredBy} /> : null}
+            {tab.private ? <PrivateChip compact /> : null}
+            {!tab.censored && tab.note ? <NoteMark compact /> : null}
             {tab.detached ? <DetachedMark /> : null}
             <MuteButton tab={tab} onMute={onMute} className="mt-0.5" />
             {tab.pinned
@@ -565,7 +663,7 @@ export function TabSwitcher({ tabs, activeId, onSelect, onClose, onNew, onCycle,
   const shown = useMemo(() => {
     const needle = filter.trim().toLocaleLowerCase(localeTag());
     if (!needle) return tabs;
-    return tabs.filter((tab) => `${TabTitle(tab)} ${tab.url}`.toLocaleLowerCase(localeTag()).includes(needle));
+    return tabs.filter((tab) => `${TabTitle(tab)} ${tabAddress(tab)}`.toLocaleLowerCase(localeTag()).includes(needle));
   }, [tabs, filter]);
 
   return (
@@ -588,6 +686,8 @@ export function TabSwitcher({ tabs, activeId, onSelect, onClose, onNew, onCycle,
       >
         {active ? <TabIcon tab={active} /> : <Icon name="tab" size={15} />}
         <span className="max-w-[280px] truncate">{active ? TabTitle(active) : tNow('tab.selectPrompt')}</span>
+        {active?.censored ? <CensorChip by={active.censoredBy} /> : null}
+        {active?.private ? <PrivateChip /> : null}
         {active?.detached ? <DetachedMark /> : null}
         <Badge count={tabs.length} />
         <Icon name="chevron-down" size={13} className={cn('transition-transform', open && 'rotate-180')} />
@@ -628,10 +728,13 @@ export function TabSwitcher({ tabs, activeId, onSelect, onClose, onNew, onCycle,
                   <TabIcon tab={tab} size={14} />
                   <span className="min-w-0 flex-1 leading-tight">
                     <span className="block truncate">{TabTitle(tab)}</span>
-                    <span className="block truncate text-[11px] opacity-60">{tab.url}</span>
+                    <span className="block truncate text-[11px] opacity-60">{tabAddress(tab)}</span>
                   </span>
                 </button>
                 {tab.sleeping ? <SleepChip /> : null}
+                {tab.censored ? <CensorChip by={tab.censoredBy} /> : null}
+                {tab.private ? <PrivateChip /> : null}
+                {!tab.censored && tab.note ? <NoteMark /> : null}
                 {tab.detached ? <DetachedMark /> : null}
                 <MuteButton tab={tab} onMute={onMute} />
                 {tab.pinned

@@ -47,11 +47,32 @@ const workspaces = require('./workspaces');
 const installed = require('./installed');
 const ports = require('./ports');
 const defender = require('./defender');
+/* 1.4.0: sansür listesi, sekme notları ve tek JSON tarayıcı paketi. */
+const censor = require('./censor');
+const notes = require('./notes');
+const datapack = require('./datapack');
 const { savedWindowBounds, resolveAddress } = require('./tabs');
 const fsGeo = require('./window-fullscreen');
 const { queryTree, parseRegText } = require('./win/registry');
 
 const results = [];
+
+/**
+ * Windows holds a freshly written download file (or the directory that keeps it) for a short moment
+ * after the transfer handle is released, and `rmSync` then answers ENOTEMPTY/EBUSY. Every sandbox
+ * folder in this run is throwaway, so the removal is retried instead of failing an unrelated check.
+ */
+function wipe(target) {
+  const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+    } catch { /* still held: try again */ }
+    if (!fs.existsSync(target)) return true;
+    nap(150);
+  }
+  return !fs.existsSync(target);
+}
 
 /** reg.exe helper for the startup / procs sandbox round-trips below. */
 function regExe(args) {
@@ -2589,7 +2610,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
      cancelled, and the finished rows land in the store. Nothing leaves 127.0.0.1. */
   await check('downloads: will-download saves, pauses, resumes, cancels and keeps history', async () => {
     const root = path.join(os.tmpdir(), 'novus-selftest-downloads');
-    fs.rmSync(root, { recursive: true, force: true });
+    wipe(root);
     fs.mkdirSync(root, { recursive: true });
     const quickBody = Buffer.from('novus indirme testi');
     const slowBody = Buffer.alloc(768 * 1024);
@@ -2711,7 +2732,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       downloads.setBaseDir(null);
       server.close();
       store.update((data) => { data.downloads = beforeHistory; });
-      fs.rmSync(root, { recursive: true, force: true });
+      wipe(root);
     }
   });
 
@@ -5073,7 +5094,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
     await check('browser: downloads button opens the panel and the tab view steps aside', async () => {
       const dict = require(`../shared/locales/${lang.currentLang()}.json`);
       const root = path.join(os.tmpdir(), 'novus-selftest-downloads-ui');
-      fs.rmSync(root, { recursive: true, force: true });
+      wipe(root);
       fs.mkdirSync(root, { recursive: true });
       const before = JSON.parse(JSON.stringify(store.get().downloads ?? []));
       const now = Date.now();
@@ -7149,11 +7170,12 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       }
     });
 
-    /* 1.3.0: ayarlar araması. "reklam" yalnızca reklam engelleme kartını bırakır ve sayaç 1/14 olur,
-       eşleşmeyen sorgu boş durumu çizer, temizle düğmesi ve Escape sorguyu silip bütün kartları geri getirir. */
+    /* 1.3.0: ayarlar araması. "reklam" yalnızca reklam engelleme kartını bırakır ve sayaç 1/15 olur,
+       eşleşmeyen sorgu boş durumu çizer, temizle düğmesi ve Escape sorguyu silip bütün kartları geri getirir.
+       1.4.0: Sansür kartı eklendiği için kart sayısı `total` üzerinden yürür. */
     await check('settings: search filters cards, reports counts and clears on Escape', async () => {
       const dict = require(`../shared/locales/${lang.currentLang()}.json`);
-      const total = 14;
+      const total = 15;
       const countText = (shown) => dict['set.searchCount'].replace('{shown}', String(shown)).replace('{total}', String(total));
       const result = await probe(`(async () => {
         const wait = async (fn, ms = 9000) => {
@@ -7188,19 +7210,19 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           }, 8000);
         };
         if (!await go('#/settings', 'settings')) return { ok: false, reason: 'ayarlar sayfası açılmadı' };
-        if (!await wait(() => document.querySelectorAll('[data-settings-card]').length === 14 && Boolean(input()))) return { ok: false, reason: 'ayar kartları çizilmedi: ' + document.querySelectorAll('[data-settings-card]').length };
+        if (!await wait(() => document.querySelectorAll('[data-settings-card]').length === ${total} && Boolean(input()))) return { ok: false, reason: 'ayar kartları çizilmedi: ' + document.querySelectorAll('[data-settings-card]').length };
         const initial = snap();
         setValue(input(), 'reklam');
-        if (!await wait(() => hidden() === 13 && card('adblock')?.getAttribute('data-settings-hidden') === '0')) return { ok: false, reason: 'reklam araması yalnızca reklam kartını bırakmadı: ' + hidden() };
+        if (!await wait(() => hidden() === ${total - 1} && card('adblock')?.getAttribute('data-settings-hidden') === '0')) return { ok: false, reason: 'reklam araması yalnızca reklam kartını bırakmadı: ' + hidden() };
         const adOnly = snap();
         setValue(input(), 'zzzznomatch');
-        if (!await wait(() => hidden() === 14 && Boolean(document.querySelector('[data-settings-empty]')))) return { ok: false, reason: 'eşleşmeyen aramada boş durum çizilmedi' };
+        if (!await wait(() => hidden() === ${total} && Boolean(document.querySelector('[data-settings-empty]')))) return { ok: false, reason: 'eşleşmeyen aramada boş durum çizilmedi' };
         const none = snap();
         document.querySelector('[data-settings-search-clear]')?.click();
         if (!await wait(() => input()?.value === '' && hidden() === 0 && !document.querySelector('[data-settings-empty]'))) return { ok: false, reason: 'temizle düğmesi aramayı sıfırlamadı' };
         const cleared = snap();
         setValue(input(), 'reklam');
-        if (!await wait(() => hidden() === 13)) return { ok: false, reason: 'ikinci arama karta daralmadı' };
+        if (!await wait(() => hidden() === ${total - 1})) return { ok: false, reason: 'ikinci arama karta daralmadı' };
         input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         if (!await wait(() => input()?.value === '' && hidden() === 0 && !document.querySelector('[data-settings-empty]'))) return { ok: false, reason: 'Escape aramayı temizlemedi' };
         const afterEsc = snap();
@@ -7210,31 +7232,31 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       })()`);
       assert.ok(result?.ok, `ayarlar araması doğrulanamadı: ${JSON.stringify(result)}`);
       assert.equal(result.initial.hidden, 0, 'başlangıçta gizli kart var');
-      assert.equal(result.initial.count, countText(14), 'başlangıç sayacı tüm kartları göstermiyor');
+      assert.equal(result.initial.count, countText(total), 'başlangıç sayacı tüm kartları göstermiyor');
       assert.equal(result.initial.empty, false, 'başlangıçta boş durum çizildi');
       assert.equal(result.initial.clear, false, 'boş aramada temizle düğmesi göründü');
-      assert.equal(result.adOnly.hidden, 13, 'reklam araması on üç kartı gizlemedi');
+      assert.equal(result.adOnly.hidden, total - 1, `reklam araması ${total - 1} kartı gizlemedi`);
       assert.equal(result.adOnly.adHidden, '0', 'reklam kartı açık kalmalıydı');
       assert.equal(result.adOnly.aboutHidden, '1', 'hakkında kartı gizlenmedi');
-      assert.equal(result.adOnly.count, countText(1), 'reklam aramasının sayacı 1/14 değil');
+      assert.equal(result.adOnly.count, countText(1), 'reklam aramasının sayacı 1/15 değil');
       assert.equal(result.adOnly.clear, true, 'aramada temizle düğmesi çıkmadı');
       assert.equal(result.adOnly.empty, false, 'reklam aramasında boş durum çizildi');
-      assert.equal(result.none.hidden, 14, 'eşleşmeyen aramada bütün kartlar gizlenmedi');
-      assert.equal(result.none.count, countText(0), 'eşleşmeyen arama sayacı 0/14 değil');
+      assert.equal(result.none.hidden, total, 'eşleşmeyen aramada bütün kartlar gizlenmedi');
+      assert.equal(result.none.count, countText(0), 'eşleşmeyen arama sayacı 0/15 değil');
       assert.equal(result.none.empty, true, 'eşleşmeyen aramada boş durum çizilmedi');
       assert.equal(result.cleared.hidden, 0, 'temizle düğmesi kartları geri getirmedi');
-      assert.equal(result.cleared.count, countText(14), 'temizle sonrası sayaç 14/14 değil');
+      assert.equal(result.cleared.count, countText(total), 'temizle sonrası sayaç kart sayısını göstermiyor');
       assert.equal(result.cleared.empty, false, 'temizle sonrası boş durum kaldı');
       assert.equal(result.cleared.clear, false, 'temizle sonrası temizle düğmesi kaldı');
       assert.equal(result.cleared.value, '', 'temizle sonrası arama kutusu boş değil');
       assert.equal(result.afterEsc.hidden, 0, 'Escape kartları geri getirmedi');
-      assert.equal(result.afterEsc.count, countText(14), 'Escape sonrası sayaç 14/14 değil');
+      assert.equal(result.afterEsc.count, countText(total), 'Escape sonrası sayaç kart sayısını göstermiyor');
       assert.equal(result.afterEsc.value, '', 'Escape sonrası arama kutusu boş değil');
       assert.equal(result.afterEsc.clear, false, 'Escape sonrası temizle düğmesi kaldı');
     });
 
-    /* 1.3.0: F1 kısayol penceresi. Hub sayfasındayken F1 ile açılır, üç grupta on dokuz satır
-       çizer, overlay sayacına "dialog" yazar ve Escape ile kapanır. */
+    /* 1.3.0: F1 kısayol penceresi. Hub sayfasındayken F1 ile açılır, üç grupta yirmi bir satır
+       (1.4.0: gizli sekme ve sansür eklendi) çizer, overlay sayacına "dialog" yazar ve Escape ile kapanır. */
     await check('shell: F1 opens the shortcuts dialog with every bound group', async () => {
       const result = await probe(`(async () => {
         const wait = async (fn, ms = 9000) => {
@@ -7257,7 +7279,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         if (dialog()) return { ok: false, reason: 'pencere kendiliğinden açık' };
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F1', bubbles: true, cancelable: true }));
         if (!await wait(() => Boolean(dialog()))) return { ok: false, reason: 'F1 pencereyi açmadı' };
-        if (!await wait(() => document.querySelectorAll('[data-shortcut-dialog]').length >= 19)) return { ok: false, reason: 'kısayol satırları eksik: ' + document.querySelectorAll('[data-shortcut-dialog]').length };
+        if (!await wait(() => document.querySelectorAll('[data-shortcut-dialog]').length >= 21)) return { ok: false, reason: 'kısayol satırları eksik: ' + document.querySelectorAll('[data-shortcut-dialog]').length };
         await wait(() => overlays().includes('dialog:1'), 3000);
         const overlaysOpen = overlays();
         const groups = [...document.querySelectorAll('[data-shortcuts-group]')].map((el) => el.getAttribute('data-shortcuts-group'));
@@ -7272,8 +7294,8 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       })()`);
       assert.ok(result?.ok, `kısayol penceresi doğrulanamadı: ${JSON.stringify(result)}`);
       assert.deepEqual(result.groups, ['general', 'browser', 'hub'], 'kısayol grupları eksik ya da sırasız');
-      assert.equal(result.keys.length, 19, 'kısayol satırı sayısı on dokuz değil');
-      for (const key of ['F1', 'Ctrl K', 'Ctrl T', 'Ctrl W', 'Ctrl Shift T', 'Ctrl H', 'Ctrl F', 'Ctrl Shift D']) {
+      assert.equal(result.keys.length, 21, 'kısayol satırı sayısı yirmi bir değil');
+      for (const key of ['F1', 'Ctrl K', 'Ctrl T', 'Ctrl W', 'Ctrl Shift T', 'Ctrl H', 'Ctrl F', 'Ctrl Shift D', 'Ctrl Shift P', 'Ctrl Shift X']) {
         assert.ok(result.keys.includes(key), `kısayol satırı yok: ${key}`);
       }
       assert.ok(result.overlaysOpen.split(' ').includes('dialog:1'), `açık pencere overlay sayacına yazılmadı: ${result.overlaysOpen || 'yok'}`);
@@ -7572,7 +7594,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
        * instead of the rail labels, because a collapsed sidebar legitimately renders no text at
        * all — those two are dictionary-driven on every screen size.
        */
-      const switchTo = (code) => probe(`(async () => {
+      const switchTo = (code, appliedToast) => probe(`(async () => {
         const wait = async (fn, ms = 9000) => {
           const deadline = Date.now() + ms;
           while (Date.now() < deadline) { if (fn()) return true; await new Promise((r) => setTimeout(r, 90)); }
@@ -7586,7 +7608,11 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         button.click();
         if (!await wait(() => document.documentElement.lang === '${code}')) return { ok: false, step: 'apply' };
         if (!await wait(() => document.querySelector('[data-omni]')?.placeholder !== before.omni)) return { ok: false, step: 'omni' };
-        await new Promise((r) => setTimeout(r, 400));
+        /* Sonner stacks the previous check's toasts on screen for a moment, so the confirmation
+           line is waited for instead of read once — the same reason the detach check polls. */
+        const toastText = () => [...document.querySelectorAll('[data-sonner-toast]')].map((n) => n.innerText).join(' | ');
+        let toast = toastText();
+        await wait(() => { toast = toastText(); return toast.includes(${JSON.stringify(String(appliedToast))}); }, 4000);
         return {
           ok: true,
           before,
@@ -7594,13 +7620,13 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           aria: document.querySelector('[data-omni]')?.getAttribute('aria-label') ?? '',
           boost: document.querySelector('[data-nav="boost"]')?.innerText.trim() ?? '',
           card: document.querySelector('[data-lang-card]')?.innerText ?? '',
-          toast: [...document.querySelectorAll('[data-sonner-toast]')].map((n) => n.innerText).join(' | '),
+          toast,
           state: document.querySelector('[data-lang-state]')?.innerText ?? '',
           overflow: (() => { const el = document.querySelector('[data-lang-card]'); return el ? { sw: el.scrollWidth, cw: el.clientWidth } : null; })(),
         };
       })()`);
       try {
-        const english = await switchTo('en');
+        const english = await switchTo('en', en['lang.applied'].replace('{name}', en['lang.name.en']));
         assert.ok(english?.ok, `ingilizceye geçilemedi: ${JSON.stringify(english)}`);
         assert.equal(english.omni, en['topbar.placeholder'], 'omni kutusu çevrilmedi');
         assert.equal(english.aria, en['topbar.omniAria'], 'omni erişilebilir adı çevrilmedi');
@@ -7616,7 +7642,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         assert.equal(paletteLabel(), en['menu.palette'], `yerel menü yenilenmedi: ${paletteLabel()}`);
         assert.ok(english.overflow && english.overflow.sw <= english.overflow.cw + 1, `dil kartı yatay taşıyor: ${JSON.stringify(english.overflow)}`);
 
-        const turkish = await switchTo('tr');
+        const turkish = await switchTo('tr', tr['lang.applied'].replace('{name}', tr['lang.name.tr']));
         assert.ok(turkish?.ok, `türkçeye dönülemedi: ${JSON.stringify(turkish)}`);
         assert.equal(turkish.omni, tr['topbar.placeholder'], 'geri dönüşte omni Türkçe değil');
         assert.ok(turkish.card.includes(tr['lang.cardTitle']), 'geri dönüşte kart Türkçe değil');
@@ -7943,6 +7969,672 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           updateArmed: false,
         });
         try { fs.rmSync(path.join(update.downloadsDir(), artifact), { force: true }); } catch { /* nothing landed */ }
+      }
+    });
+
+    /* ===================================================================== 1.4.0 sansür + gizlilik */
+
+    /** Sansür belgesini test için temiz bir hâle getirir; önceki kayıt `finally`'de geri konur. */
+    const freshCensor = () => store.update((data) => {
+      data.censor = { enabled: true, rules: [], budgets: {}, usage: { day: censor.today(), seconds: {} }, pinHash: '', pinSalt: '' };
+    });
+
+    /* Alan çıkarımı, alt alan kapsaması, üst kuralın dar satırları düşürmesi, anahtarın listeyi
+       silmeden durdurması ve kural sınırı. Ağ hiç kullanılmaz. */
+    await check('censor: host keys, subdomain coverage, the master switch and the rule cap', () => {
+      const before = JSON.parse(JSON.stringify(store.get().censor ?? {}));
+      try {
+        assert.equal(censor.hostOf('https://WWW.Example.com/a?b=1#c'), 'www.example.com', 'adres alanı tam çıkmadı');
+        assert.equal(censor.hostOf('ornek.test/yol'), 'ornek.test', 'çıplak alan işlenmedi');
+        assert.equal(censor.hostOf('192.168.7.9:8080/x'), '192.168.7.9', 'portlu IP alanı bozuldu');
+        assert.equal(censor.hostOf('uzayli bir sey'), '', 'adres olmayan metin kabul edildi');
+        assert.equal(censor.hostOf(''), '', 'boş metin alan üretmedi');
+
+        freshCensor();
+        assert.equal(censor.add('https://alt.ornek.test/x').ok, true, 'alan eklenemedi');
+        assert.ok(censor.isBlocked('https://alt.ornek.test/y'), 'eklenen alan engellemiyor');
+        assert.equal(censor.isBlocked('https://notalt.ornek.test/'), false, 'benzer ad engellendi');
+        const covered = censor.add('derin.alt.ornek.test');
+        assert.equal(covered.already, true, 'kapsanan alan yeni satır açtı');
+        assert.ok(String(covered.error).includes('alt.ornek.test'), 'kapsayan alan bildirilmedi');
+        const twice = censor.add('alt.ornek.test');
+        assert.equal(twice.already, true, 'tekrar ekleme bildirilmedi');
+        assert.equal(censor.list().items.filter((row) => row.host === 'alt.ornek.test').length, 1, 'çift satır açıldı');
+        const up = censor.add('ornek.test');
+        assert.equal(up.ok, true, 'üst alan eklenemedi');
+        assert.ok(up.dropped >= 1, 'üst alan dar satırları düşürmedi');
+        assert.equal(censor.list().items.some((row) => row.host === 'alt.ornek.test'), false, 'dar satır listede kaldı');
+        assert.ok(censor.isBlocked('https://a.b.ornek.test/'), 'üst alan alt alanı kapatmıyor');
+
+        censor.setEnabled(false);
+        assert.equal(censor.isBlocked('https://ornek.test/'), false, 'kapalı anahtar hâlâ engelliyor');
+        assert.equal(censor.list().total, 1, 'kapatmak listeyi sildi');
+        censor.setEnabled(true);
+        assert.equal(censor.isBlocked('https://ornek.test/'), true, 'açınca liste geri gelmedi');
+
+        store.update((data) => {
+          data.censor.rules = Array.from({ length: censor.MAX_RULES }, (_, i) => ({ id: `cn-dolu-${i}`, host: `dolu${i}.test`, at: Date.now() }));
+        });
+        const full = censor.add('sigmayan.test');
+        assert.ok(full.error && !full.ok, 'taşan listeye satır eklendi');
+        assert.equal(censor.list().total, censor.MAX_RULES, 'taştan sonra liste bozuldu');
+      } finally {
+        store.update((data) => { data.censor = before; });
+      }
+    });
+
+    /* Sekme tarafı: listedeki adres görünüm almaz, adres/başlık/ikon arayüze gitmez, şeride
+       tıklayınca kendiliğinden açılmaz; menüden sansürle listeye yazar, kaldırmak geri getirir. */
+    await check('censor: a listed tab keeps no view and its link never reaches the renderer', () => {
+      const before = JSON.parse(JSON.stringify(store.get().censor ?? {}));
+      try {
+        tabs.disposeAll();
+        tabs.closedStack.length = 0;
+        freshCensor();
+        censor.add('https://perde.test/gizli');
+
+        const hit = tabs.createTab('https://perde.test/gizli', { activate: true });
+        assert.equal(hit.censored, true, 'listede açılan sekme sansürlenmedi');
+        assert.equal(hit.by, 'rule', 'sansür gerekçesi kural değil');
+        const row = () => tabs.snapshot().tabs.find((tab) => tab.id === hit.id);
+        assert.equal(row().url, '', 'sansürlü sekmenin adresi arayüze gitti');
+        assert.equal(row().title, '', 'sansürlü sekmenin başlığı arayüze gitti');
+        assert.equal(row().favicon, '', 'sansürlü sekmenin ikonu arayüze gitti');
+        assert.equal(row().censored, true, 'sansür işareti sekme kaydında yok');
+        assert.equal(row().censoredBy, 'rule', 'sansür türü sekme kaydında yok');
+        assert.equal(tabs.viewOf(hit.id), null, 'sansürlü sekme görünüm aldı');
+        tabs.activate(hit.id);
+        assert.equal(row().censored, true, 'sansürlü sekme etkinlikte açıldı');
+
+        const again = tabs.createTab('https://alt.perde.test/x', { activate: false });
+        assert.equal(again.censored, true, 'alt alan kuralı kapsamadı');
+        tabs.close(again.id);
+
+        const free = tabs.createTab('https://serbest.test/', { activate: true });
+        assert.equal(free.censored, false, 'serbest adres baştan kapalı');
+        const marked = tabs.censorTab(free.id);
+        assert.equal(marked.ok, true, `menüden sansür uygulanamadı: ${marked.error}`);
+        assert.equal(marked.host, 'serbest.test', 'sansürlenen alan bildirilmedi');
+        assert.ok(censor.isBlocked('https://serbest.test/'), 'sekmeyi sansürlemek listeye almadı');
+        const markedRow = tabs.snapshot().tabs.find((tab) => tab.id === free.id);
+        assert.equal(markedRow.url, '', 'elle sansürlenen sekmenin adresi sızdı');
+        assert.equal(tabs.viewOf(free.id), null, 'elle sansürlenen sekmenin görünümü kaldı');
+
+        const released = tabs.uncensorTab(free.id);
+        assert.equal(released.ok, true, `sansür kaldırılamadı: ${released.error}`);
+        assert.equal(censor.isBlocked('https://serbest.test/'), false, 'kaldırma kuralı düşürmedi');
+        assert.ok(tabs.viewOf(free.id), 'sansürü kalkan sekmenin görünümü gelmedi');
+        assert.ok(tabs.snapshot().tabs.find((tab) => tab.id === free.id).url.includes('serbest.test'), 'kalkan sekmenin adresi hâlâ gizli');
+
+        const blank = tabs.createTab('about:blank', { activate: true });
+        assert.ok(tabs.censorTab(blank.id).error, 'boş sekme sansürlendi');
+        assert.equal(tabs.uncensorTab(blank.id).already, true, 'sansürsüz sekme kaldırılmış gibi göründü');
+      } finally {
+        tabs.disposeAll();
+        tabs.closedStack.length = 0;
+        store.update((data) => { data.censor = before; });
+      }
+    });
+
+    /* Günlük süre limiti: dolana dek sayar, dolunca sekmeyi kapatır, gün değişince sayacı
+       devralır ve limit sıfırlanınca site yine serbest kalır. */
+    await check('censor: the daily time budget locks a site out and a new day frees it', () => {
+      const before = JSON.parse(JSON.stringify(store.get().censor ?? {}));
+      try {
+        tabs.disposeAll();
+        freshCensor();
+        const host = 'sure.test';
+        assert.equal(censor.budgetFor(host), 0, 'olmayan limit var sayıldı');
+        assert.equal(censor.remainingSeconds(host), -1, 'limitsiz site kalan süre saydı');
+        assert.equal(censor.setBudget(host, 10).minutes, 10, 'limit kurulamadı');
+        assert.equal(censor.remainingSeconds(host), 600, 'limit dakikası yanlış');
+        assert.equal(censor.setBudget(host, 999).minutes, 0, 'seçim dışı limit kabul edildi');
+        censor.setBudget(host, 10);
+        censor.addUsage(host, 540);
+        assert.equal(censor.overBudget(host), false, 'limit erken doldu');
+        censor.addUsage(host, 60);
+        assert.equal(censor.overBudget(host), true, 'limit dolmadı');
+        assert.equal(censor.remainingSeconds(host), 0, 'dolan limit kalan süre gösterdi');
+        assert.equal(censor.budgets()[0].seconds, 600, 'kullanım bütçe satırına yazılmadı');
+
+        /* Limit dolan site: kural listede olmasa bile sekme 'time' gerekçesiyle kapanır. */
+        const locked = tabs.createTab(`https://${host}/izle`, { activate: true });
+        assert.equal(locked.censored, true, 'süresi dolan site açıldı');
+        assert.equal(locked.by, 'time', 'sansür gerekçesi süre değil');
+        const card = tabs.uncensorTab(locked.id);
+        assert.ok(card.error, 'süresi dolan sekme kaldırımla açıldı');
+        assert.equal(tabs.snapshot().tabs.find((tab) => tab.id === locked.id).censored, true, 'kaldırma sekmi açtı');
+        assert.equal(censor.list().total, 0, 'süre sansürü listeye satır ekledi');
+
+        /* Gün değişimi sayacı devralır; limit sıfırlamak siteyi serbest bırakır. */
+        store.update((data) => { data.censor.usage = { day: '2020-01-01', seconds: {} }; });
+        assert.equal(censor.usedSeconds(host), 0, 'eski günün sayacı hâlâ bağlıyor');
+        assert.equal(censor.overBudget(host), false, 'yeni günde limit dolu');
+        censor.setBudget(host, 0);
+        assert.equal(censor.budgetFor(host), 0, 'limit kaldırılamadı');
+        assert.equal(censor.budgets().length, 0, 'sıfırlanan satır bütçelerde kaldı');
+      } finally {
+        tabs.disposeAll();
+        store.update((data) => { data.censor = before; });
+      }
+    });
+
+    /* PIN kapısı: kısıtlama getirmek her zaman serbest, kaldırmak kanıt ister; yanlış PIN satırı
+       düşürmez, doğru PIN kilitli çözünce bir daha sormaz, PIN değiştirmek eskisini ister. */
+    await check('censor: the PIN gate blocks removals only and never deletes the list on a wrong guess', () => {
+      const before = JSON.parse(JSON.stringify(store.get().censor ?? {}));
+      try {
+        freshCensor();
+        assert.equal(censor.hasPin(), false, 'PIN’siz kurulum kilitli başladı');
+        assert.ok(censor.setPin('12').error, 'çok kısa PIN kabul edildi');
+        assert.ok(censor.setPin('123456789').error, 'çok uzun PIN kabul edildi');
+        assert.equal(censor.setPin('4321').ok, true, 'PIN kurulamadı');
+        assert.equal(censor.hasPin(), true, 'PIN kuruldu ama görünmüyor');
+        assert.equal(censor.isLocked(), false, 'kuran kişi kilitli kaldı');
+        censor.lock();
+        assert.equal(censor.isLocked(), true, 'kilitlenmedi');
+
+        const rule = censor.add('kilitli.test');
+        assert.equal(rule.ok, true, 'kilitliyken sansür eklenemedi');
+        const id = rule.item.id;
+        const naked = censor.remove(id);
+        assert.equal(naked.error, lang.t('censor.pinNeeded'), 'PIN’siz kaldırma geçti');
+        assert.equal(censor.list().total, 1, 'reddedilen kaldırma satırı düşürdü');
+        const wrong = censor.remove(id, { pin: '9999' });
+        assert.equal(wrong.error, lang.t('censor.pinWrong'), 'hatalı PIN kabul edildi');
+        assert.equal(censor.list().total, 1, 'hatalı PIN satırı düşürdü');
+        assert.ok(censor.clear({ pin: '0000' }).error, 'hatalı PIN ile liste temizlendi');
+        assert.ok(censor.setEnabled(false, { pin: '0000' }).error, 'hatalı PIN ile anahtar kapatıldı');
+        assert.equal(store.get().censor.enabled, true, 'anahtar zorla kapandı');
+        /* Limit koymak serbest, var olan limiti kaldırmak kapıdan geçer: önce sınır konur. */
+        assert.equal(censor.setBudget('kilitli.test', 15).minutes, 15, 'kilitliyken limit kurulamadı');
+        assert.ok(censor.setBudget('kilitli.test', 0, { pin: '0000' }).error, 'hatalı PIN ile limit silindi');
+        assert.equal(censor.budgets()[0].minutes, 15, 'hatalı PIN günlük sınırı düşürdü');
+
+        assert.equal(censor.unlock('4321').ok, true, 'doğru PIN kilidi çözmedi');
+        assert.equal(censor.isLocked(), false, 'çözülen kilit hâlâ kapalı');
+        assert.equal(censor.remove(id).ok, true, 'çözülmüş kilitte kaldırma engellendi');
+        assert.equal(censor.list().total, 0, 'kural listeden düşmedi');
+
+        assert.ok(censor.setPin('8765').error, 'PIN değişimi eskisini sormadı');
+        assert.equal(censor.setPin('8765', { old: '4321' }).ok, true, 'PIN değiştirilemedi');
+        assert.equal(censor.unlock('4321').ok, false, 'eski PIN hâlâ işe yarıyor');
+        censor.unlock('8765');
+        assert.equal(censor.clearPin('8765').ok, true, 'PIN kaldırılamadı');
+        assert.equal(censor.hasPin(), false, 'PIN kalkmadı');
+        /* Kaldırınca liste korumasız döner. */
+        censor.lock();
+        assert.equal(censor.isLocked(), false, 'PIN’siz liste kilitli sayılıyor');
+      } finally {
+        store.update((data) => { data.censor = before; });
+        censor.lock();
+      }
+    });
+
+    /* Gizli sekme: sayfa gerçekten yüklense bile geçmişe yazmaz, kapanan sekme yığına girmez ve
+       oturum kaydına düşmez. Yerel sayfa bu süreçte açılır ki sınama boşta kalmasın. */
+    await check('private tabs leave no history row, no closed-stack entry and no session record', async () => {
+      const server = http.createServer((_req, res) => {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end('<!doctype html><meta charset="utf-8"><title>Novus Yerel</title><p>merhaba</p>');
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const origin = `http://127.0.0.1:${server.address().port}`;
+      const before = JSON.parse(JSON.stringify(store.get().censor ?? {}));
+      const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      try {
+        tabs.disposeAll();
+        tabs.closedStack.length = 0;
+        freshCensor();
+        history.clear();
+        const rowOf = (id) => tabs.snapshot().tabs.find((tab) => tab.id === id) ?? {};
+        /* Önce normal sekme: geçmiş yazımının gerçekten çalıştığını kanıtlamadan gizliliği
+           sınamak boş bir iddia olur. */
+        const openUrl = `${origin}/acik`;
+        const normal = tabs.createTab(openUrl, { activate: true });
+        assert.ok(normal?.id, 'normal sekme açılamadı');
+        let recorded = false;
+        for (let i = 0; i < 60 && !recorded; i += 1) {
+          recorded = history.list().items.some((row) => row.url === openUrl);
+          if (!recorded) await settle(100);
+        }
+        assert.equal(recorded, true, 'normal sekme geçmişe yazmadı; sınama geçersiz');
+
+        const privUrl = `${origin}/gizli`;
+        const priv = tabs.createTab(privUrl, { private: true, activate: true });
+        assert.ok(priv?.id, 'gizli sekme açılamadı');
+        assert.equal(rowOf(priv.id).private, true, 'gizlilik işareti şeride ulaşmadı');
+        let loaded = false;
+        for (let i = 0; i < 60 && !loaded; i += 1) {
+          const row = rowOf(priv.id);
+          loaded = row.url === privUrl && row.loading === false;
+          if (!loaded) await settle(100);
+        }
+        assert.equal(loaded, true, 'gizli sekme sayfayı bitirmedi');
+        await settle(500);
+        assert.equal(history.list().items.some((row) => row.url === privUrl), false, 'gizli sekme geçmişe yazdı');
+
+        const session = tabs.sessionSnapshot().tabs;
+        assert.ok(session.some((row) => row.url === openUrl), 'normal sekme oturumda yok');
+        assert.equal(session.some((row) => row.url === privUrl), false, 'gizli sekme oturuma yazıldı');
+
+        tabs.close(priv.id);
+        assert.equal(tabs.closedStack.some((row) => row.url === privUrl), false, 'gizli sekme yığına girdi');
+        const back = tabs.reopenClosed();
+        assert.equal(back?.url === privUrl, false, 'Ctrl+Shift+T gizli sekmeyi geri getirdi');
+        assert.equal(tabs.snapshot().tabs.some((tab) => tab.url === privUrl), false, 'geri açılan sekme gizli sayfayı taşıyor');
+        /* Normal sekme kapatılınca yığına girer; gizli sekmenin farkı ancak yan yana görünür. */
+        tabs.close(normal.id);
+        assert.ok(tabs.closedStack.some((row) => row.url === openUrl), 'normal sekme yığında değil');
+        const revived = tabs.reopenClosed();
+        assert.equal(revived?.url, openUrl, 'normal sekme yığından geri açılmadı');
+      } finally {
+        tabs.disposeAll();
+        tabs.closedStack.length = 0;
+        history.clear();
+        store.update((data) => { data.censor = before; });
+        server.close();
+      }
+    });
+
+    /* Notlar: adrese iliştirme, alan üzerinden rozet, tek kutudan arama, düzenleme, silme ve
+       satır/metin sınırları. */
+    await check('notes: attach by host, search, edit, remove and respect the caps', () => {
+      const beforeNotes = JSON.parse(JSON.stringify(store.get().notes ?? []));
+      const beforeCensor = JSON.parse(JSON.stringify(store.get().censor ?? {}));
+      try {
+        notes.clear();
+        freshCensor();
+        assert.equal(notes.add({ text: '   ' }).error, lang.t('note.errEmpty'), 'boş not kaydedildi');
+        const first = notes.add({ text: 'yarıda kaldı', url: 'https://not.test/okuma', title: 'Okuma' });
+        assert.equal(first.ok, true, 'not eklenemedi');
+        assert.equal(first.item.host, 'not.test', 'alan çıkarımı nota yazılmadı');
+        assert.equal(first.item.kind, 'tab', 'not türü sekme değil');
+        assert.equal(notes.hasFor('https://not.test/baska-sayfa'), true, 'rozet alan üzerinden eşleşmedi');
+        assert.equal(notes.hasFor('https://notlar.test/'), false, 'olmayan alan rozet verdi');
+        assert.equal(notes.hasFor('about:blank'), false, 'boş adres rozet verdi');
+        notes.add({ text: 'ikinci', url: 'https://alt.not.test/x', kind: 'link' });
+        notes.add({ text: 'bağlantısız' });
+        assert.equal(notes.list().total, 3, 'not sayısı yanlış');
+        assert.equal(notes.list().items[0].text, 'bağlantısız', 'en yeni üstte değil');
+        assert.equal(notes.list('okuma').items.length, 1, 'başlıktan aranmadı');
+        assert.equal(notes.list('NOT.TEST').items.length, 2, 'adresten aranmadı');
+        assert.equal(notes.list('yokyoq').items.length, 0, 'eşleşmeyen sorgu satır verdi');
+        assert.equal(notes.list('', 'not.test').items.length, 2, 'alan süzgeci çalışmadı');
+        assert.equal(notes.list('', 'alt.not.test').items.length, 1, 'alan süzgeci daralmadı');
+        const edit = notes.update(first.item.id, 'düzenlendi');
+        assert.equal(edit.ok, true, 'not düzenlenemedi');
+        assert.equal(notes.list('düzenlendi').items.length, 1, 'düzenlenen bulunamadı');
+        assert.ok(notes.update('yok-ki', 'x').error, 'olmayan not düzenlendi');
+        assert.ok(notes.update(first.item.id, ' ').error, 'boş düzenleme geçti');
+        assert.equal(notes.remove(first.item.id).ok, true, 'not silinemedi');
+        assert.equal(notes.list().total, 2, 'silme sayıya işlenmedi');
+        assert.equal(notes.remove(first.item.id).ok, false, 'olmayan not silinmiş gibi döndü');
+
+        store.update((data) => {
+          data.notes = Array.from({ length: notes.MAX_NOTES }, (_, i) => ({
+            id: `n-dolu-${i}`, text: `satır ${i}`, url: '', host: '', title: '', kind: 'tab', at: Date.now(),
+          }));
+        });
+        const over = notes.add({ text: 'taşan' });
+        assert.equal(over.items.length, notes.MAX_NOTES, 'not sınırı aşıldı');
+        assert.equal(over.items[0].text, 'taşan', 'yeni not başa gelmedi');
+        assert.equal(notes.add({ text: 'x'.repeat(notes.MAX_TEXT + 50) }).item.text.length, notes.MAX_TEXT, 'uzun metin kırpılmadı');
+        assert.deepEqual(notes.clear(), { ok: true, items: [], total: 0 }, 'temizlemenin biçimi yanlış');
+      } finally {
+        store.update((data) => { data.notes = beforeNotes; data.censor = beforeCensor; });
+      }
+    });
+
+    /* Paket: üç bölüm tek JSON'a yazılır, silinip geri alınır, ikinci aktarım çoğaltmaz ve
+       bozuk dosyalar reddedilir. PIN asla dosyaya girmez. */
+    await check('datapack: workspaces, censor rules and notes round trip through one JSON file', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novus-pack-'));
+      const file = path.join(dir, 'paket.json');
+      const before = {
+        censor: JSON.parse(JSON.stringify(store.get().censor ?? {})),
+        notes: JSON.parse(JSON.stringify(store.get().notes ?? [])),
+        workspaces: JSON.parse(JSON.stringify(store.get().workspaces ?? [])),
+      };
+      try {
+        store.update((data) => {
+          data.censor = {
+            enabled: true,
+            rules: [{ id: 'cn-1', host: 'paket.test', at: Date.now() }],
+            budgets: { 'paket.test': 15 },
+            usage: { day: censor.today(), seconds: {} },
+            pinHash: 'sakla', pinSalt: 'sakla-tuz',
+          };
+          data.workspaces = [{ id: 'ws-1', name: 'Deneme', tabs: [{ url: 'https://paket.test/a', title: 'A', pinned: true }], at: Date.now() }];
+          data.notes = [{ id: 'n-1', text: 'not bir', url: 'https://paket.test/a', host: 'paket.test', title: 'A', kind: 'tab', at: Date.now() }];
+        });
+        const out = datapack.exportPack(file);
+        assert.equal(out.ok, true, `paket yazılamadı: ${out.error}`);
+        assert.deepEqual(out.counts, { workspaces: 1, rules: 1, notes: 1 }, 'dışa aktarım sayıları yanlış');
+        assert.ok(fs.existsSync(file) && out.bytes > 20, 'dosya diske yazılmadı');
+        const raw = fs.readFileSync(file, 'utf8');
+        const doc = JSON.parse(raw);
+        assert.equal(doc.format, datapack.FORMAT, 'biçim etiketi yok');
+        assert.ok(doc.exportedAt > 0, 'aktarım zamanı yok');
+        assert.equal(/pinHash|pinSalt|sakla/.test(raw), false, 'paket PIN taşıyor');
+        assert.ok(datapack.validate(doc).ok, 'kendi paketi doğrulanmadı');
+
+        freshCensor();
+        store.update((data) => { data.notes = []; data.workspaces = []; });
+        const inRes = datapack.importPack(file);
+        assert.equal(inRes.ok, true, `paket alınamadı: ${inRes.error}`);
+        assert.equal(inRes.counts.workspaces, 1, 'çalışma alanı geri gelmedi');
+        assert.equal(censor.list().total, 1, 'sansür kuralı geri gelmedi');
+        assert.equal(censor.budgets()[0].minutes, 15, 'sınır limiti geri gelmedi');
+        assert.equal(notes.list().total, 1, 'not geri gelmedi');
+        assert.equal(store.get().workspaces[0].tabs[0].pinned, true, 'çalışma alanı çivisi kayboldu');
+        assert.equal(store.get().censor.pinHash, '', 'içe aktarım PIN getirdi');
+
+        const dup = datapack.importPack(file);
+        assert.equal(dup.counts.rules, 0, 'aynı kural iki kez eklendi');
+        assert.equal(dup.counts.notes, 0, 'aynı not iki kez eklendi');
+        assert.equal(censor.list().total, 1, 'ikinci aktarım listeyi şişirdi');
+        assert.equal(notes.list().total, 1, 'ikinci aktarım notları şişirdi');
+
+        fs.writeFileSync(file, 'bu json degil', 'utf8');
+        assert.ok(datapack.importPack(file).error, 'bozuk JSON kabul edildi');
+        fs.writeFileSync(file, JSON.stringify({ format: 'baska-bir-sey', data: {} }), 'utf8');
+        assert.ok(datapack.importPack(file).error, 'yanlış biçim kabul edildi');
+        fs.writeFileSync(file, JSON.stringify({ format: datapack.FORMAT, data: { notes: 'metin' } }), 'utf8');
+        assert.ok(datapack.importPack(file).error, 'liste olmayan bölüm kabul edildi');
+        assert.ok(datapack.importPack(path.join(dir, 'yok.json')).error, 'olmayan dosya okundu');
+        assert.ok(datapack.exportPack('goreli-yol.json').error, 'göreli yola yazıldı');
+      } finally {
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* nothing landed */ }
+        store.update((data) => {
+          data.censor = before.censor;
+          data.notes = before.notes;
+          data.workspaces = before.workspaces;
+        });
+      }
+    });
+
+    /* 1.4.0 sansür arayüzü: kurala takılan sekmenin şerit satırı, adres satırı ve sayfa alanı
+       adresi hiç göstermez — yerinde "bu sekme sansürlenmiştir" uyarısı durur. Kartın kaldırma
+       düğmesi sekmeyi ana sürece geri verir; adres ancak o anda ekrana döner. */
+    await check('browser: a censored tab shows the warning instead of its link and the card releases it', async () => {
+      const dict = require(`../shared/locales/${lang.currentLang()}.json`);
+      const before = JSON.parse(JSON.stringify(store.get().censor ?? {}));
+      tabs.disposeAll();
+      tabs.closedStack.length = 0;
+      freshCensor();
+      try {
+        assert.equal(censor.add('perde.test').ok, true, 'sansür kuralı kurulamadı');
+        const hidden = tabs.createTab('https://perde.test/gizli-sayfa', { activate: true });
+        assert.ok(hidden?.id, 'sansürlü sekme açılamadı');
+        assert.equal(hidden.censored, true, 'listelenmiş adres sekmeyi sansürlemedi');
+        const seen = await probe(`(async () => {
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          const wait = async (fn, ms = 9000) => {
+            const end = Date.now() + ms;
+            while (Date.now() < end) { if (await fn()) return true; await sleep(90); }
+            return false;
+          };
+          const go = async (hash, view) => {
+            location.hash = hash;
+            return wait(() => {
+              const views = document.querySelectorAll('[data-view]');
+              return views.length === 1 && views[0].getAttribute('data-view') === view;
+            }, 8000);
+          };
+          const row = () => {
+            const els = [...document.querySelectorAll('[data-view="browser"] [data-tab-layout] [data-tab-id="' + ${hidden.id} + '"]')];
+            return els.length ? els[els.length - 1] : null;
+          };
+          if (!await go('#/browser', 'browser')) return { ok: false, reason: 'tarayıcı sayfası açılmadı' };
+          if (!await wait(() => Boolean(row()))) return { ok: false, reason: 'sekme satırı şeritte yok' };
+          const chip = row().querySelector('[data-tab-censored-mark="1"]');
+          const stripText = String(row().innerText ?? '');
+          const barText = String(document.querySelector('[data-censor-bar]')?.innerText ?? '');
+          const urlEl = document.querySelector('[data-tab-url]');
+          const urlValue = String(urlEl?.value ?? 'yok');
+          const urlFlag = urlEl?.getAttribute('data-url-censored') ?? '';
+          if (!await wait(() => Boolean(document.querySelector('[data-censor-card]')))) return { ok: false, reason: 'uyarı kartı çizilmedi' };
+          const card = document.querySelector('[data-censor-card]');
+          const cardText = String(card.innerText ?? '');
+          const cardBy = card.getAttribute('data-censor-by') ?? '';
+          const release = Boolean(card.querySelector('[data-censor-release]'));
+          card.querySelector('[data-censor-release]')?.click();
+          const gone = await wait(() => !document.querySelector('[data-censor-card]'), 6000);
+          await sleep(500);
+          return {
+            ok: true,
+            chip: Boolean(chip),
+            chipText: String(chip?.innerText ?? '').trim(),
+            stripText,
+            barText,
+            urlValue,
+            urlFlag,
+            cardText,
+            cardBy,
+            release,
+            gone,
+            rowAttr: row()?.getAttribute('data-tab-censored') ?? '',
+            chipAfter: Boolean(row()?.querySelector('[data-tab-censored-mark="1"]')),
+            urlAfter: String(document.querySelector('[data-tab-url]')?.value ?? ''),
+          };
+        })()`);
+        assert.ok(seen?.ok, `sansür arayüzü doğrulanamadı: ${JSON.stringify(seen)}`);
+        assert.equal(seen.chip, true, 'şerit satırında sansür işareti yok');
+        assert.ok(!seen.chipText || seen.chipText === dict['tab.censored'] || seen.chipText === dict['tab.censoredTime'], `şerit işareti başka metin taşıyor: ${seen.chipText}`);
+        const notice = dict['tab.censoredTitle'];
+        assert.ok(seen.stripText.includes(notice) || seen.chipText.length > 0, 'şerit uyarıyı değil bağlantıyı gösteriyor');
+        /* Gizlilik iddiasının kalbi: adres hiçbir yüzeye çıkmaz. */
+        for (const [label, text] of [['şerit satırı', seen.stripText], ['adres satırı', seen.urlValue], ['üst çubuk rozeti', seen.barText], ['uyarı kartı', seen.cardText]]) {
+          assert.ok(!text.includes('perde.test'), `${label} adresi sızdırdı: ${text}`);
+          assert.ok(!text.includes('gizli-sayfa'), `${label} sayfa yolunu sızdırdı: ${text}`);
+        }
+        assert.equal(seen.urlValue, '', 'adres satırı sansürlü sekmede dolu');
+        assert.equal(seen.urlFlag, '1', 'adres satırı sansür işareti taşımıyor');
+        assert.ok(seen.cardText.includes(notice) || seen.cardText.includes(dict['censor.cardTitle']), 'kart uyarı başlığını çizmedi');
+        assert.equal(seen.cardBy, 'rule', 'kart kural gerekçesini taşımıyor');
+        assert.equal(seen.release, true, 'kartta sansürü kaldır düğmesi yok');
+        assert.equal(seen.gone, true, 'kart kaldırıldıktan sonra ekranda kaldı');
+        assert.equal(seen.rowAttr, '', 'serbest kalan sekme şeritte hâlâ sansürlü görünüyor');
+        assert.equal(seen.chipAfter, false, 'şerit işareti kalkmadı');
+        assert.ok(seen.urlAfter.includes('perde.test'), 'kaldırılan sekmenin adresi satıra gelmedi');
+        assert.equal(censor.list().total, 0, 'kart sekmeyi listeden düşürmedi');
+        assert.ok(tabs.viewOf(hidden.id), 'serbest kalan sekmenin görünümü kurulmadı');
+        assert.equal(tabs.snapshot().tabs.find((tab) => tab.id === hidden.id)?.url, 'https://perde.test/gizli-sayfa', 'sekme adresi geri gelmedi');
+      } finally {
+        tabs.disposeAll();
+        tabs.closedStack.length = 0;
+        store.update((data) => { data.censor = before; });
+        await probe(`(async () => {
+          location.hash = '#/hub';
+          await new Promise((r) => setTimeout(r, 300));
+          return true;
+        })()`);
+      }
+    });
+
+    /* 1.4.0 sekme menüsü: canlı bir sekme "Bu sekmeyi sansürle" ile listeye girer, menü
+       sonraki açılışta "Sansürü kaldır" satırını taşır; sansürlü sekmede not ve gizli kopya
+       satırları yoktur çünkü adres artık arayüzde değildir. */
+    await check('browser: the tab menu censors a live tab and offers the way back', async () => {
+      const before = JSON.parse(JSON.stringify(store.get().censor ?? {}));
+      tabs.disposeAll();
+      tabs.closedStack.length = 0;
+      freshCensor();
+      try {
+        const live = tabs.createTab('https://serbest.test/acik-sayfa', { activate: true });
+        assert.ok(live?.id, 'sekme açılamadı');
+        const driven = await probe(`(async () => {
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          const wait = async (fn, ms = 9000) => {
+            const end = Date.now() + ms;
+            while (Date.now() < end) { if (await fn()) return true; await sleep(90); }
+            return false;
+          };
+          const go = async (hash, view) => {
+            location.hash = hash;
+            return wait(() => {
+              const views = document.querySelectorAll('[data-view]');
+              return views.length === 1 && views[0].getAttribute('data-view') === view;
+            }, 8000);
+          };
+          const row = () => {
+            const els = [...document.querySelectorAll('[data-view="browser"] [data-tab-layout] [data-tab-id="' + ${live.id} + '"]')];
+            return els.length ? els[els.length - 1] : null;
+          };
+          const menuActions = async () => {
+            if (!row()) return null;
+            row().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 260, clientY: 96 }));
+            if (!await wait(() => Boolean(document.querySelector('[data-tab-menu]')), 4000)) return null;
+            const actions = [...document.querySelectorAll('[data-tab-menu] [data-menu-action]')].map((el) => el.getAttribute('data-menu-action'));
+            return actions;
+          };
+          if (!await go('#/browser', 'browser')) return { ok: false, reason: 'tarayıcı sayfası açılmadı' };
+          if (!await wait(() => Boolean(row()))) return { ok: false, reason: 'sekme satırı şeritte yok' };
+          const first = await menuActions();
+          if (!first) return { ok: false, reason: 'sekme menüsü açılmadı' };
+          const censorBtn = document.querySelector('[data-tab-menu] [data-menu-action="censor"]');
+          if (!censorBtn) return { ok: false, reason: 'menüde sansürle satırı yok', first };
+          censorBtn.click();
+          if (!await wait(() => row()?.getAttribute('data-tab-censored') === '1')) return { ok: false, reason: 'menü sekmeyi sansürlemedi', first };
+          await sleep(350);
+          const stripText = String(row()?.innerText ?? '');
+          const cardText = String(document.querySelector('[data-censor-card]')?.innerText ?? '');
+          const second = await menuActions();
+          const releaseBtn = document.querySelector('[data-tab-menu] [data-menu-action="uncensor"]');
+          if (!releaseBtn) return { ok: false, reason: 'menüde sansürü kaldır satırı yok', first, second };
+          releaseBtn.click();
+          const freed = await wait(() => (row()?.getAttribute('data-tab-censored') ?? '') !== '1', 6000);
+          await sleep(350);
+          return { ok: true, first, second, stripText, cardText, freed, cardGone: !document.querySelector('[data-censor-card]') };
+        })()`);
+        assert.ok(driven?.ok, `sekme menüsü sansür akışı doğrulanamadı: ${JSON.stringify(driven)}`);
+        assert.ok(driven.first.includes('censor'), `menüde sansürle satırı yok: ${JSON.stringify(driven.first)}`);
+        assert.ok(driven.first.includes('note') && driven.first.includes('private'), `menü not/gizli satırlarını kaybetti: ${JSON.stringify(driven.first)}`);
+        assert.ok(!driven.second.includes('censor') && !driven.second.includes('note') && !driven.second.includes('private'), `sansürlü sekme menüsü yanlış satırları taşıyor: ${JSON.stringify(driven.second)}`);
+        assert.ok(driven.second.includes('uncensor'), `sansürlü sekme menüsünde kaldırma satırı yok: ${JSON.stringify(driven.second)}`);
+        assert.ok(!driven.stripText.includes('serbest.test'), `şerit sansürlü adresi gösterdi: ${driven.stripText}`);
+        assert.ok(!driven.cardText.includes('serbest.test'), `kart sansürlü adresi gösterdi: ${driven.cardText}`);
+        assert.equal(driven.freed, true, 'menü sekmeyi sansürden çıkarmadı');
+        assert.equal(driven.cardGone, true, 'kart kaldırma sonrası ekranda kaldı');
+        assert.equal(censor.list().total, 0, 'menü kaldırması listeyi temizlemedi');
+        assert.ok(tabs.viewOf(live.id), 'serbest kalan sekmenin görünümü yok');
+      } finally {
+        tabs.disposeAll();
+        tabs.closedStack.length = 0;
+        store.update((data) => { data.censor = before; });
+        await probe(`(async () => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          location.hash = '#/hub';
+          await new Promise((r) => setTimeout(r, 300));
+          return true;
+        })()`);
+      }
+    });
+
+    /* 1.4.0 gizli sekme ve notlar: düğme geçmişe yazmayan sekme açar, not paneli etkin adrese
+       satır iliştirir ve şerit rozeti bunu gösterir; arama, düzenleme ve silme aynı panelde kalır. */
+    await check('browser: the private button opens an untracked tab and the notes panel writes to the strip', async () => {
+      const before = { notes: JSON.parse(JSON.stringify(store.get().notes ?? [])), censor: JSON.parse(JSON.stringify(store.get().censor ?? {})) };
+      tabs.disposeAll();
+      tabs.closedStack.length = 0;
+      freshCensor();
+      notes.clear();
+      try {
+        const page = tabs.createTab('https://notlar.test/bulusma', { activate: true });
+        assert.ok(page?.id, 'not sekmesi açılamadı');
+        const flow = await probe(`(async () => {
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          const wait = async (fn, ms = 9000) => {
+            const end = Date.now() + ms;
+            while (Date.now() < end) { if (await fn()) return true; await sleep(90); }
+            return false;
+          };
+          const go = async (hash, view) => {
+            location.hash = hash;
+            return wait(() => {
+              const views = document.querySelectorAll('[data-view]');
+              return views.length === 1 && views[0].getAttribute('data-view') === view;
+            }, 8000);
+          };
+          const row = (id) => {
+            const els = [...document.querySelectorAll('[data-view="browser"] [data-tab-layout] [data-tab-id="' + id + '"]')];
+            return els.length ? els[els.length - 1] : null;
+          };
+          const setValue = (el, value) => {
+            Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(el, String(value));
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+          };
+          if (!await go('#/browser', 'browser')) return { ok: false, reason: 'tarayıcı sayfası açılmadı' };
+          if (!await wait(() => Boolean(row(${page.id})))) return { ok: false, reason: 'sekme satırı şeritte yok' };
+          document.querySelector('[data-notes-toggle]')?.click();
+          if (!await wait(() => Boolean(document.querySelector('[data-notes-panel]')))) return { ok: false, reason: 'not paneli açılmadı' };
+          const markBefore = row(${page.id})?.getAttribute('data-tab-note') ?? '';
+          setValue(document.querySelector('[data-note-input]'), 'buluşma noktası: alt giriş');
+          await wait(() => !document.querySelector('[data-note-save]')?.disabled, 3000);
+          document.querySelector('[data-note-save]')?.click();
+          if (!await wait(() => Boolean(document.querySelector('[data-note-row]')))) return { ok: false, reason: 'not satırı çizilmedi' };
+          await sleep(500);
+          const noted = row(${page.id})?.getAttribute('data-tab-note') ?? '';
+          const noteMark = Boolean(row(${page.id})?.querySelector('[data-tab-note-mark="1"]'));
+          const countText = String(document.querySelector('[data-notes-count]')?.innerText ?? '');
+          const targetText = String(document.querySelector('[data-note-target]')?.innerText ?? '');
+          document.querySelector('[data-note-edit]')?.click();
+          await sleep(250);
+          const editValue = String(document.querySelector('[data-note-input]')?.value ?? '');
+          const cancelShown = Boolean(document.querySelector('[data-note-cancel]'));
+          document.querySelector('[data-note-cancel]')?.click();
+          await sleep(200);
+          setValue(document.querySelector('[data-notes-search]'), 'eslenmeyen-yazi');
+          const filtered = await wait(() => Boolean(document.querySelector('[data-notes-empty]')), 4000);
+          setValue(document.querySelector('[data-notes-search]'), 'buluşma');
+          const back = await wait(() => Boolean(document.querySelector('[data-note-row]')), 4000);
+          document.querySelector('[data-note-remove]')?.click();
+          const emptied = await wait(() => !document.querySelector('[data-note-row]'), 4000);
+          await sleep(400);
+          const noteAfter = row(${page.id})?.getAttribute('data-tab-note') ?? '';
+          const privBefore = document.querySelectorAll('[data-tab-private="1"]').length;
+          document.querySelector('[data-private-toggle]')?.click();
+          const privRow = await wait(() => document.querySelectorAll('[data-tab-private="1"]').length > privBefore, 6000);
+          await sleep(300);
+          const privChip = Boolean(document.querySelector('[data-tab-private-mark="1"]'));
+          const panelCount = document.querySelectorAll('[data-notes-panel]').length;
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          const closed = await wait(() => !document.querySelector('[data-notes-panel]'), 4000);
+          return { ok: true, markBefore, noted, noteMark, countText, targetText, editValue, cancelShown, filtered, back, emptied, noteAfter, privRow, privChip, panelCount, closed };
+        })()`);
+        assert.ok(flow?.ok, `gizli sekme ve not paneli doğrulanamadı: ${JSON.stringify(flow)}`);
+        assert.equal(flow.markBefore, '', 'sekme baştan notlu görünüyor');
+        assert.equal(flow.noted, '1', 'not şerit rozetine ulaşmadı');
+        assert.equal(flow.noteMark, true, 'şeritte not işareti çizilmedi');
+        assert.ok(flow.countText.includes('1'), `not sayacı satırı görmedi: ${flow.countText}`);
+        assert.ok(flow.targetText.length > 0, 'panel yazılacağı adresi söylemiyor');
+        assert.equal(flow.cancelShown, true, 'düzenleme satırında vazgeç düğmesi yok');
+        assert.ok(flow.editValue.includes('buluşma'), `düzenleme metni girdiye gelmedi: ${flow.editValue}`);
+        assert.equal(flow.filtered, true, 'eşleşmeyen sorgu boş durumu çizmedi');
+        assert.equal(flow.back, true, 'süzgeç kalkınca satır geri gelmedi');
+        assert.equal(flow.emptied, true, 'silme satırı kaldırmadı');
+        assert.equal(flow.noteAfter, '', 'son not sonrası rozet kalkmadı');
+        assert.equal(flow.privRow, true, 'gizli sekme düğmesi şeride sekme eklemedi');
+        assert.equal(flow.privChip, true, 'gizli sekme işareti çizilmedi');
+        assert.equal(flow.panelCount, 1, 'not paneli iki kez çizildi');
+        assert.equal(flow.closed, true, 'Escape not panelini kapatmadı');
+        assert.equal(notes.list().total, 0, 'paneldeki silme main kaydını düşürmedi');
+        assert.ok(tabs.snapshot().tabs.some((tab) => tab.private), 'gizli sekme ana süreçte işaretlenmedi');
+        assert.equal(history.list().items.some((row) => row.url === 'about:blank'), false, 'gizli sekme geçmişe yazdı');
+      } finally {
+        tabs.disposeAll();
+        tabs.closedStack.length = 0;
+        store.update((data) => {
+          data.notes = before.notes;
+          data.censor = before.censor;
+        });
+        await probe(`(async () => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          location.hash = '#/hub';
+          await new Promise((r) => setTimeout(r, 300));
+          return true;
+        })()`);
       }
     });
   }

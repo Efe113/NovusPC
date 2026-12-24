@@ -145,6 +145,12 @@ function defaults() {
     history: [],
     /* Çalışma alanları (src/main/workspaces.js, 1.3.0): adlandırılmış sekme kümeleri. */
     workspaces: [],
+    /* Sansür sistemi (src/main/censor.js, 1.4.0). `rules` sansürlenen alanlar, `budgets` alan
+       başına günlük dakika limiti, `usage` bugün biriken saniyeler, `pinHash`/`pinSalt` listeyi
+       elle değiştirmeyi engelleyen kapı. PIN doğrulaması asla düz metin olarak saklanmaz. */
+    censor: { enabled: true, rules: [], budgets: {}, usage: { day: '', seconds: {} }, pinHash: '', pinSalt: '' },
+    /* Sekme ve bağlantı notları (src/main/notes.js, 1.4.0): en yeni üstte, en fazla 200 satır. */
+    notes: [],
   };
 }
 
@@ -263,6 +269,44 @@ class Store {
             at: Number(row.at) || 0,
           }))
           .slice(0, 20),
+        /* Sansür listesi (src/main/censor.js, 1.4.0): alanı olmayan satır hiçbir şeyi engellemez,
+           limit ve sayaç ise sayı olmadan okunamaz. PIN alanları düz metne dönüştürülür; yanlış
+           elle düzenlenmiş bir belge kapıyı kapatmak yerine açmasın. */
+        censor: {
+          ...base.censor,
+          ...(parsed.censor && typeof parsed.censor === 'object' ? parsed.censor : {}),
+          rules: (Array.isArray(parsed.censor?.rules) ? parsed.censor.rules : [])
+            .map((row) => ({ id: String(row?.id ?? ''), host: String(row?.host ?? '').toLocaleLowerCase(), at: Number(row?.at) || 0 }))
+            .filter((row) => row.host)
+            .slice(0, 200),
+          budgets: Object.fromEntries(
+            Object.entries(parsed.censor?.budgets && typeof parsed.censor.budgets === 'object' ? parsed.censor.budgets : {})
+              .map(([host, minutes]) => [String(host).toLocaleLowerCase(), Number(minutes)])
+              .filter(([host, minutes]) => host && Number.isFinite(minutes) && minutes > 0),
+          ),
+          usage: {
+            day: String(parsed.censor?.usage?.day ?? ''),
+            seconds: Object.fromEntries(
+              Object.entries(parsed.censor?.usage?.seconds && typeof parsed.censor.usage.seconds === 'object' ? parsed.censor.usage.seconds : {})
+                .map(([host, seconds]) => [String(host).toLocaleLowerCase(), Math.max(0, Number(seconds) || 0)]),
+            ),
+          },
+          pinHash: String(parsed.censor?.pinHash ?? ''),
+          pinSalt: String(parsed.censor?.pinSalt ?? ''),
+        },
+        /* Notlar (src/main/notes.js, 1.4.0): boş metin satırı işe yaramaz, bu yüzden aranır. */
+        notes: (Array.isArray(parsed.notes) ? parsed.notes : [])
+          .filter((row) => row && typeof row.text === 'string' && row.text.trim())
+          .map((row) => ({
+            id: typeof row.id === 'string' && row.id ? row.id : `n-${row.at ?? 0}`,
+            text: row.text.slice(0, 2000),
+            url: String(row.url ?? '').slice(0, 500),
+            host: String(row.host ?? '').toLocaleLowerCase().slice(0, 253),
+            title: String(row.title ?? '').slice(0, 300),
+            kind: row.kind === 'link' ? 'link' : 'tab',
+            at: Number(row.at) || 0,
+          }))
+          .slice(0, 200),
       };
     } catch (err) {
       if (err.code !== 'ENOENT') {

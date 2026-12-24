@@ -167,6 +167,15 @@ export default function AppShell({ children }) {
       /* Ctrl+H (1.3.0): tarayıcı sayfasındaki geçmiş panelini açar. */
       navigate('browser');
       requestHistoryOpen();
+    } else if (channel === 'menu:newPrivateTab') {
+      /* Ctrl+Shift+P (1.4.0): geçmişe, oturuma ve kapanan sekme yığına yazmayan sekme. */
+      navigate('browser');
+      await api.tabs.createPrivate('about:blank');
+    } else if (channel === 'menu:censorTab') {
+      /* Ctrl+Shift+X (1.4.0): açık sekmeyi sansürler; kart adresin yerine geçer. */
+      const res = await api.tabs.censorTab();
+      if (res?.error) toast.error(res.error);
+      else if (!res?.already) toast.info(tNow('censor.appliedToast'));
     } else if (channel === 'menu:shortcuts') {
       /* F1 (1.3.0): her sayfada aynı kısayol penceresi. */
       setShortcutsOpen(true);

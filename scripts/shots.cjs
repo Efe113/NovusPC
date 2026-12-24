@@ -86,6 +86,14 @@ const OVERLAYS = {
   setsearch: { route: 'settings', ui: ['--ui=setsearch'], set: [] },
   installed: { route: 'repair', ui: ['--ui=installed'], set: [] },
   ports: { route: 'boost', ui: ['--ui=ports'], set: [] },
+  /* 1.4.0: sansür, gizli sekme ve notlar. İlki sayfanın yerine geçen uyarı kartını, ikincisi
+     sekme menüsündeki "Bu sekmeyi sansürle" satırını, üçüncüsü şeritteki gizli işareti, dördüncüsü
+     not panelini, beşincisi Ayarlar'daki sansür kartını (limit rozetleriyle) çeker. */
+  censor: { route: 'browser', ui: ['--ui=censor'], set: [] },
+  censormenu: { route: 'browser', ui: ['--ui=censormenu'], set: [] },
+  private: { route: 'browser', ui: ['--ui=private'], set: [] },
+  notes: { route: 'browser', ui: ['--ui=notes'], set: [] },
+  censorcard: { route: 'settings', ui: ['--ui=censorcard'], set: [] },
 };
 // 'tabs' is not a route either: it shoots the browser page once per tab structure,
 // so the five layouts can be reviewed side by side.

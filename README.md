@@ -11,7 +11,9 @@ seçimi, 30 motorlu **derin arama**, **motor ekle / düzenle / kaldır**, gömü
 **indirme yöneticisi**, **sayfada bul** (`Ctrl F`), **sabitlenen ve sessize alınan sekmeler**,
 **göz atma geçmişi** (`Ctrl H`), **çalışma alanları**, **uyuyan sekmeler**, **son kapanan sekmeyi
 geri açma** (`Ctrl Shift T`), **ayar araması** + **F1 kısayol penceresi**, **kurulu uygulamalar**,
-**bağlantı noktaları**, **Defender hızlı tarama**,
+**bağlantı noktaları**, **Defender hızlı tarama**, **sekme sansürü** (adres yerine uyarı kartı),
+**günlük site süre limiti**, **sansür PIN'i**, **gizli sekmeler** (`Ctrl Shift P`), **sekme
+notları** ve **tek JSON tarayıcı paketi**,
 **onarım öncesi geri yükleme noktası**, **zamanlanmış güvenlik taraması + haftalık disk anlık
 görüntüsü**, **hazır tasarım profilleri**, **Türkçe/İngilizce arayüz**, **Novus içinden
 güncelleme + kapanışta kurulum**, **açık sekmeleri bir sonraki açılışa taşıma**,
@@ -36,7 +38,7 @@ Geliştirme döngüsü:
 ```powershell
 npm run watch:renderer   # vite build --watch             → npm start ayrı pencerede
 npm run dev:live         # vite dev server + electron (--server=http://localhost:5199)
-npm run selftest         # başsız doğrulama (126 kontrol)
+npm run selftest         # başsız doğrulama (136 kontrol)
 npm run shot             # sayfaların + 5 sekme yapısının ekran görüntüsünü shots/'e yaz
 npm run shot tabs        # yalnızca browser-pills/chrome/compact/vertical/switcher.png
 npm run shot omni list   # öneri paneli ve liste görünümü varyantları
@@ -85,7 +87,10 @@ pencereye** alınır (sayfa yeniden yüklenmez, odaklanınca Novus geri çağır
 sabit sekmeler, güvenlik ve tasarım profilleri` altında. 1.3.0'da tarayıcıya **göz atma geçmişi**
 paneli (`Ctrl H`), **çalışma alanları** paneli, **uyuyan sekmeler** ve `Ctrl Shift T` ile **son
 kapanan sekmeyi geri açma** eklendi — ayrıntısı `## 1.3.0: geçmiş, çalışma alanları, uyuyan
-sekmeler ve yeni araçlar` altında.
+sekmeler ve yeni araçlar` altında. 1.4.0'da ise sekmenin adresini perde arkasına alan
+**sansür sistemi** (`Ctrl Shift X`), **gizli sekmeler** (`Ctrl Shift P`), **sekme notları** ve
+**tek JSON tarayıcı paketi** geldi — ayrıntısı `## 1.4.0: sekme sansürü, günlük süre, gizli
+sekmeler, notlar ve tek JSON paket` altında.
 
 > **Girişler kalıcı mı?** Evet. Gömülü sayfalar `partition` olmadan yaratıldığı için
 > Electron'un **varsayılan kalıcı oturumunu** kullanır: çerezler, yerel depolama ve giriş
@@ -1038,7 +1043,8 @@ kalan dilim çizilmez, "Diğer" kutusuna katılır.
 
 - **Göz atma geçmişi** (`src/main/history.js`): Gömülü sekmelerde yapılan her ana çerçeve gezintisi
   `novus-data.json` içindeki `history` dizisine düşer — en yeni üstte, en fazla 500 satır; aynı
-  adres arka arkaya gelince yeni satır açılmaz, zamanı tazelenir. Başlık `did-navigate` anında
+  adres arka arkaya gelince yeni satır açılmaz, zamanı tazelenir. (1.4.0'daki **gizli sekmeler**
+  bu diziye hiçbir satır yazmaz.) Başlık `did-navigate` anında
   gelmediği için `page-title-updated` olayıyla `retitle` tamamlar. Araç çubuğundaki saat düğmesi
   ya da `Ctrl H` **Geçmiş** panelini açar: satırlar güne göre gruplanır (bugün, dün, tarih),
   adres/başlıkla aranır (`history:list` süzgeci main'de çalışır), tek satır ya da tümü silinir,
@@ -1090,6 +1096,54 @@ kalan dilim çizilmez, "Diğer" kutusuna katılır.
   geçmişine `kind: 'defender'` satırı olarak yazılır; "geçmişi sil" onu da temizler. Kart boşta
   `idle` kalır; hiçbir tarama kendiliğinden başlamaz.
 
+## 1.4.0: sekme sansürü, günlük süre, gizli sekmeler, notlar ve tek JSON paket
+
+- **Sekme sansürü** (`src/main/censor.js`): Sekme menüsündeki **Bu sekmeyi sansürle**,
+  komut paletindeki aynı adlı satır veya `Ctrl Shift X` açık sekmenin adresini listeye
+  yazar ve sekme anında uyarıya döner: şerit satırında başlık/adres yerine **Bu sekme
+  sansürlenmiştir**, adres satırında boş kutu + rozet, sayfa alanında ise **Sansürü kaldır**,
+  **Sekmeyi kapat** ve **Ayarlar** düğmelerini taşıyan uyarı kartı durur. Kartın ana fikri
+  gizlilikte: main, sansürlü sekmenin `title`/`url`/`favicon` alanlarını boş gönderir; adres
+  hiçbir arayüz yüzeyine ulaşmadığı için kartın kaldırma düğmesi de sekmeyi **kimliği** üzerinden
+  serbest bırakır (`tabs:uncensor` → kural listeden düşer, sayfa yeniden kurulur).
+- **Kural bir etki alanıdır**: `example.com` satırı `www.example.com` ve `a.b.example.com`
+  adreslerini kapatır, `notexample.com` adresini kapatmaz. Listelenmiş bir üst alanın altına
+  yeni satır eklenmez ("zaten kapsanıyor" yanıtı döner); tam tersi olup üst alan eklenince
+  kalan dar satırlar otomatik silinir. Liste `novus-data.json` içinde `censor.rules` olarak
+  durur (en fazla 200 satır, ad 63 karakter) ve aynı adres bir daha açılan her sekmede
+  sansürlüdür. Ayarlar → **Sansür** kartından elle alan eklenebilir, tek satır ya da tümü
+  kaldırılabilir; ana anahtar listeyi askıya alır ama satırları silmez.
+- **Sansürlü sekme bir sayfa değildir**: `WebContentsView` hiç kurulmaz, sekme kapanan sekme
+  yığına (`Ctrl Shift T`) girmez, ayrı pencereye ayrılamaz ve uyku süpürmesinden muaftır —
+  oturum kaydı ise adresi main'de bildiği için sekmeyi bir daha ki açılışta geri getirir.
+- **Günlük süre limiti** (`censor.budgets`): Her kayıtlı alan için 5 / 10 / 15 / 30 / 60 dakika
+  (0 = sınırsız). On beş saniyelik düğüm yalnızca **odaktaki pencerenin etkin sekmesini** sayar;
+  arka planda açık kalmak süre yakmaz. Limit dolan sekme aynı turda perde arkasına geçer ve
+  kart bu kez "günlük süre" gerekçesini yazar (`censoredBy: 'time'`); böyle bir sekme kaldırma
+  düğmesiyle açılmaz — ya ertesi gün beklenir ya Ayarlar'daki sınır düşürülür. Sayım yerel
+  güne bağlıdır (`usage.day`), gece yarısı kendiliğinden sıfırlanır.
+- **Sansür PIN'i** (`scrypt`, `pinHash` + `pinSalt`): 4–8 haneli kod listeyi korur; kural
+  *koymak* her zaman serbest, *kaldırmak* (satır, tümü, sınır, süre limiti, ana anahtar) PIN
+  ister. Kilit yalnızca bellekte çözülür — uygulama yeniden başlayınca liste yine kilitlidir.
+  Yanlış PIN hiçbir satırı düşürmez; kart girdi alanını gerekçeyle birlikte gösterir.
+- **Gizli sekmeler** (`Ctrl Shift P`, araç çubuğundaki göz düğmesi, sekme menüsündeki **Gizli
+  kopya**): Aynı adresi üç yere hiç yazmadan açar — göz atma geçmişine, kapanan sekme yığına ve
+  kayıtlı oturuma. Şerit satırı gizli çipiyle işaretlenir; sekmeler normal sayfa gibi çalışır.
+- **Notlar** (`src/main/notes.js`): Araç çubuğundaki defter düğmesi, sekme menüsündeki **Not ekle**
+  veya komut paleti **Notlar** satırı paneli açar; yazılan metin etkin sekmenin adresine
+  iliştirilir (en fazla 200 satır × 2000 karakter). Kayıt adresin *etki alanını* da taşır, böylece
+  şerit rozeti sitenin herhangi bir sayfasında yeniden belirir ve sekme kapansa da not kalır.
+  Panel tek kutudan adres/başlık/metin arar, satırı düzenler, tek tek veya tümünü siler.
+- **Tek JSON paket** (`src/main/datapack.js`): Ayarlar → Sansür kartındaki **Dışa aktar** /
+  **İçe aktar** düğmeleri yalnızca çalışma alanları + sansür listesi (sınırlar dâhil) + notları
+  `novus-tarayıcı-<tarih>.json` dosyasına taşır — ayar, bağlantı, geçmiş, oturum ve PIN asla
+  yazılmaz. İçe aktarma birleştirmedir: aynı adlı küme güncellenir, aynı alan tek satır kalır,
+  aynı not yeniden eklenmez; biçimi tanımadığı, bozuk veya liste olmayan her dosya reddedilir.
+- **Ayarlar → Sansür kartı**: Ana anahtar, alan ekleme satırı, her satırda günlük sınır seçici ve
+  kaldırma düğmesi, PIN kutusu (kur/değiştir/kilidi aç/kaldır) ve paket düğmeleri tek kartta;
+  ayarlar araması artık **15 kartı** süzer.
+- **F1 penceresi** yirmi bir satıra çıktı (yeni: `Ctrl Shift P`, `Ctrl Shift X`).
+
 ## Komut paleti (Ctrl K)
 
 Tek kutudan dört iş yapılır; palet ekranın ortasında, arka plan karartmalı ve
@@ -1131,6 +1185,8 @@ ayrılmış sekme rozetle işaretlenir; sürükleyemeyen için aynı iş `Ctrl S
 - Sekmeyi sürükleyip **aşağıdaki alana bırak** → ayrı pencere · ayrı pencerede `Ctrl W`
   sekmeyi, `F5` sayfayı yeniler · tepsi simgesine tek tık pencereyi geri getirir
 - `Ctrl Shift D` aktif sekmeyi **ayırır / geri alır** (0.9.0) — sürükleme olmadan da aynı iş
+- `Ctrl Shift P` **gizli sekme** açar (geçmişe, yığına ve oturuma yazmaz) · `Ctrl Shift X` açık
+  sekmeyi **sansürler** — adresin yerini "bu sekme sansürlenmiştir" uyarısı alır (1.4.0)
 
 > `Alt Shift 1…5` `event.code` (Digit1…Digit5) ile eşleşir: Alt+Shift klavye
 düzenine göre üretilen karakteri değiştirir, fiziksel tuş sırası değişmez.
@@ -1198,7 +1254,8 @@ src/main/
   links.js      bağlantı kütüphanesi CRUD
   engines.js    harici arama motorları + doğrulama + operatör ayrıştırma + derin arama planı
   tabs.js       WebContentsView sekme yönetimi (sıralama + ayrı pencereye ayırma + 1.0.0 oturum
-                + 1.3.0: uyuyan sekmeler, çalışma alanı uygulama, kapanan sekme yığını)
+                + 1.3.0: uyuyan sekmeler, çalışma alanı uygulama, kapanan sekme yığını
+                + 1.4.0: sansürlü/gizli sekme yürütmesi, adres sızdırmayan anlık görüntü)
   cleaner.js    çöp hedefleri + güvenli silme motoru (altı kilit, yönetici adımı, geçmiş)
   startup.js    başlangıç yöneticisi (StartupApproved baytları, .reg/JSON yedekleri)
   procs.js      süreç listesi, öncelik, korumalı sonlandırma, oyun anahtarları
@@ -1215,6 +1272,11 @@ src/main/
   installed.js  üç Uninstall kökünü okur, bileşen/güncelleme satırlarını eler, onaylı kaldırma (1.3.0)
   ports.js      TCP Listen/Established + UDP dinleyicileri (PowerShell enum), salt okur (1.3.0)
   defender.js   Defender hızlı tarama: Start-MpScan → MpCmdRun, securityLog'a 'defender' satırı (1.3.0)
+  censor.js     sansür listesi: etki alanı kuralları, alt alan kapsama, günlük süre limiti + 15
+                saniyelik sayım, scrypt PIN kapısı (1.4.0)
+  notes.js      sekme notları: 200 satır × 2000 karakter, etki alanı eşleşmesi, arama (1.4.0)
+  datapack.js   tek JSON tarayıcı paketi: çalışma alanları + sansür + notlar, birleştirmeli
+                içe aktarma, ayar/geçmiş/PIN taşımaz (1.4.0)
   downloads.js  will-download kancası, hız/ilerleme, duraklat/sürdür/iptal + 40 kayıt (1.2.0)
                 + 1.3.0: `isTabBusy` ile uyuyan sekme denetimi
   gpu.js        grafik adaptörü + sürücü sürümü/durumu algılama + çevrimiçi denetim
@@ -1232,10 +1294,10 @@ src/main/
   store.js      %APPDATA%\Novus\novus-data.json (atomik yazım, eski veriyi taşır; 1.0.0'da
                 `session` ve `pendingInstall` alanları da burada yaşar)
   ipc.js        tüm IPC uçları
-  selftest.js   126 doğrulama (main + canlı arayüz probe'ları; `--launch` ile +2)
+  selftest.js   136 doğrulama (main + canlı arayüz probe'ları; `--launch` ile +2)
   win/registry.js  `reg export` tabanlı, UTF-16 güvenli registry okuyucu (REG_EXPAND_SZ dahil)
   win/clean-elevated.ps1  yönetici adımı yardımcısı (id → yol tablosu, UAC, sonuç/ilerleme)
-src/shared/         locales/tr.json + locales/en.json (1863 anahtar; ana süreç ve arayüz aynı
+src/shared/         locales/tr.json + locales/en.json (2013 anahtar; ana süreç ve arayüz aynı
                     dosyayı okur) · design-tokens.json (80 token, sekiz grup) ·
                     adblock-rules.txt (173 hazır kural) · repair-catalog.json (28 onarım, iki dilli)
                     · security-signatures.json (uygulamayla gelen imza seti)
@@ -1287,7 +1349,7 @@ eski `%APPDATA%\PCperform\pcperform-data.json` varsa bağlantılar/motorlar/ayar
 ## Doğrulama
 
 ```powershell
-npm run selftest    # === 126/126 passed ===
+npm run selftest    # === 136/136 passed ===
 npm run shot        # shots/{hub,browser,search,stream,boost,disk,launcher,icons,settings,palette}.png
                     # + browser-{pills,chrome,compact,vertical,switcher}.png
 npm run shot dropdown  # sekme yapısı menüsü: gömülü sayfa açıkken menüyü yutuyor mu
@@ -1307,8 +1369,9 @@ npm run shot session updatequeued  # 1.0.0: sekme oturumu kartı, kurulum sıras
 npm run shot repair design adblock audio repairdialog  # 1.1.0: Onar sayfası, stüdyo, engelleyici, yükseltici, onay diyaloğu
 npm run shot diskring diskbars eaters security  # 1.1.0: halka/çubuk haritası, sistem yiyenler, tarama kartı
 npm run shot downloads  # 1.2.0: indirme paneli (tarayıcı sayfası; geçmiş satırları bellekte tohumlanır)
-npm run shot shortcuts setsearch  # 1.3.0: F1 kısayol penceresi, Ayarlar araması (1/14 süzgeci)
+npm run shot shortcuts setsearch  # 1.3.0: F1 kısayol penceresi, Ayarlar araması (1/15 süzgeci)
 npm run shot installed ports      # 1.3.0: kurulu uygulamalar kartı + bağlantı noktaları (canlı tarama)
+npm run shot censor censormenu private notes censorcard  # 1.4.0: uyarı kartı, sekme menüsü, gizli şerit, not paneli, Ayarlar sansür kartı
 ```
 
 **Çizilen sayfa denetlenir** (1.1.0): `--page=` değeri `src/main/index.js → SHOT_PAGES` listesinde
@@ -1517,16 +1580,21 @@ panel + komut paleti), **uyuyan sekmeleri** (`sleepAfter` 15/30/60 dk + elle uyu
 ile son kapanan sekmeyi**, **Ayarlar aramasını** (14 kart, iki dilli eş anlamlılar), **F1 kısayol
 penceresini**, **reklam listelerini diskten yenilemeyi**, **kurulu uygulamalar yöneticisini**
 (kayıt defteri + onaylı kaldırma), **bağlantı noktaları kartını** (onaylı sonlandırma) ve
-**Defender hızlı taramayı** getirdi.
+**Defender hızlı taramayı** getirdi. 1.4.0 ise **sekme sansürünü** (adres yerine uyarı kartı,
+etki alanı kuralları, `Ctrl Shift X`), **günlük site süre limitini** (on beş saniyelik sayım;
+dolunca perde iner), **sansür PIN'ini** (yalnızca kaldırma kapısı, kilit bellekte çözülür),
+**gizli sekmeleri** (`Ctrl Shift P`; geçmişe, kapanan sekme yığına ve oturuma yazmaz), **sekme
+notlarını** (etki alanı rozeti, panelden arama/düzenleme/silme) ve **tek JSON tarayıcı paketini**
+(çalışma alanları + sansür listesi + notlar; ayar, geçmiş ve PIN asla taşınmaz) getirdi.
 
 Sırada (Başlatıcı'daki yol haritası kartı 1.1.0 ile yalnız imza maddesini gösteriyor; kalanlar depo
 tarafı plan):
 
 1. **Kod imzalama sertifikası**: zaman damgası ayarı hazır; `CSC_LINK` bağlanınca çıkan
    paketler imzalı olur.
-2. **Paketi yeniden almak**: `build.files` tüm `src/**/*`'i aldığı için 1.3.0 ile gelen
-   modüller (`history`, `workspaces`, `installed`, `ports`, `defender` dahil) asar'a girer;
-   `npm run dist` koşulduktan sonra `release/win-unpacked/Novus.exe --selftest` ile 126
+2. **Paketi yeniden almak**: `build.files` tüm `src/**/*`'i aldığı için 1.4.0 ile gelen
+   modüller (`censor`, `notes`, `datapack` dahil) asar'a girer;
+   `npm run dist` koşulduktan sonra `release/win-unpacked/Novus.exe --selftest` ile 136
    doğrulamanın paketlenmiş hali de yeniden denetlenmelidir.
 3. **Reklam listelerini otomatik tazeleme**: hazır kural seti uygulamayla gelir; 1.3.0 kullanıcının
    kendi indirdiği EasyList yedeğini diskten yenilemesi için **Yenile** düğmesini getirdi, ama

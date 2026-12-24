@@ -20,15 +20,23 @@ function buildStub() {
     links: namespace(['add', 'update', 'remove', 'favorite', 'reorder', 'open', 'openIn', 'groups']),
     search: namespace(['run', 'preview']),
     engines: namespace(['reset', 'upsert', 'remove']),
-    tabs: Object.assign(namespace(['create', 'activate', 'duplicate', 'reorder', 'close', 'setPinned', 'setMuted', 'sleepTab', 'navigate', 'back', 'forward', 'reload', 'stop', 'zoom', 'setBounds', 'detach', 'reattach', 'list', 'clearSession', 'sendToBrowser', 'detachToWindow', 'reattachToMain', 'toggleDetach', 'find', 'stopFind', 'reopenClosed']), {
+    tabs: Object.assign(namespace(['create', 'activate', 'duplicate', 'reorder', 'close', 'setPinned', 'setMuted', 'sleepTab', 'navigate', 'back', 'forward', 'reload', 'stop', 'zoom', 'setBounds', 'detach', 'reattach', 'list', 'clearSession', 'sendToBrowser', 'detachToWindow', 'reattachToMain', 'toggleDetach', 'find', 'stopFind', 'reopenClosed', 'censorTab', 'uncensorTab', 'createPrivate']), {
       onChanged: () => () => {},
       onError: () => () => {},
       onFound: () => () => {},
+      /* Sansür olayı (1.4.0): köprü yoksa yalnızca dinleyicinin kendisi yok sayılır. */
+      onCensored: () => () => {},
     }),
     /* Göz atma geçmişi (1.3.0). Köprü yoksa `list` reddedilir ve panel boş kalır. */
     history: namespace(['list', 'remove', 'clear']),
     /* Çalışma alanları (1.3.0). Köprü yoksa `list` reddedilir ve panel boş kalır. */
     workspaces: namespace(['list', 'save', 'apply', 'remove']),
+    /* Sansür sistemi (1.4.0). Köprü yoksa kart `status` reddedilince kendi boş biçimini çizer. */
+    censor: namespace(['status', 'add', 'remove', 'clear', 'setEnabled', 'setPin', 'clearPin', 'unlock', 'lock', 'setBudget']),
+    /* Notlar (1.4.0). */
+    notes: namespace(['list', 'add', 'update', 'remove', 'clear']),
+    /* Tarayıcı paketi (1.4.0): dışa/içe aktarma. */
+    pack: namespace(['export', 'import']),
     boost: namespace(['junk', 'startup', 'stats', 'readout', 'panel']),
     /* Onar sayfası (1.1.0). A rejected `list` is enough for the stub: the page falls back to the
        catalogue shape it renders empty, so a missing bridge never takes the shell down. */

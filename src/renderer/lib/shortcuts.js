@@ -26,6 +26,8 @@ export function shortcutGroups(t) {
       icon: 'tab',
       items: [
         { keys: 'Ctrl T', label: t('set.scNewTab') },
+        /* 1.4.0: gizli sekme ve açık sekmeyi sansürle. */
+        { keys: 'Ctrl Shift P', label: t('set.scPrivateTab') },
         { keys: 'Ctrl W', label: t('set.scCloseTab') },
         { keys: 'Ctrl Shift T', label: t('set.scReopenTab') },
         { keys: 'Ctrl H', label: t('set.scHistory') },
@@ -34,6 +36,7 @@ export function shortcutGroups(t) {
         { keys: 'Ctrl F', label: t('set.scFind') },
         { keys: 'Alt Shift 1 … 5', label: t('set.scLayout') },
         { keys: 'Ctrl Shift D', label: t('set.scDetach') },
+        { keys: 'Ctrl Shift X', label: t('set.scCensorTab') },
       ],
     },
     {
