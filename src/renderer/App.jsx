@@ -10,6 +10,7 @@ import { TooltipProvider } from './components/ui/controls';
 import { Icon } from './components/icons';
 import { Button } from './components/ui/button';
 import AppShell from './components/shell/AppShell';
+import { AdultGate } from './components/shell/AdultControl';
 import LanguageGate from './components/LanguageGate';
 import HubPage from './pages/HubPage';
 import BrowserPage from './pages/BrowserPage';
@@ -131,6 +132,7 @@ export default function App() {
               <BridgeWarning />
               <Notifications />
               <LanguageGate />
+              <AdultGate />
             </TooltipProvider>
           </MotionLayer>
         </RouterProvider>

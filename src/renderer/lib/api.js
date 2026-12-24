@@ -19,7 +19,7 @@ function buildStub() {
     browsers: namespace(['list', 'rescan']),
     links: namespace(['add', 'update', 'remove', 'favorite', 'reorder', 'open', 'openIn', 'groups']),
     search: namespace(['run', 'preview']),
-    engines: namespace(['reset', 'upsert', 'remove']),
+    engines: namespace(['reset', 'upsert', 'remove', 'setAdult']),
     tabs: Object.assign(namespace(['create', 'activate', 'duplicate', 'reorder', 'close', 'setPinned', 'setMuted', 'sleepTab', 'navigate', 'back', 'forward', 'reload', 'stop', 'zoom', 'setBounds', 'detach', 'reattach', 'list', 'clearSession', 'sendToBrowser', 'detachToWindow', 'reattachToMain', 'toggleDetach', 'find', 'stopFind', 'reopenClosed', 'censorTab', 'uncensorTab', 'createPrivate']), {
       onChanged: () => () => {},
       onError: () => () => {},

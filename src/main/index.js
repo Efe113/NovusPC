@@ -77,6 +77,9 @@ const CARD_SHOTS = {
   /* 1.4.0: the censorship card is the last Ayarlar section before the language card, so the
      frame has to be scrolled to it or the picture is the theme card again. */
   censorcard: '[data-censor-card]',
+  /* 1.4.5: the +18 notice line sits under the engine card on the search page; without a scroll
+     the frame would only show the query box. */
+  adult: '[data-adult-notice]',
 };
 
 /** Placeholder installer written only for the `updatequeued` shot; deleted when the run ends. */
@@ -621,6 +624,21 @@ async function captureShot() {
         return true;
       })()`);
       await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    if (SHOT_UI === 'adultgate') {
+      /*
+        1.4.5: +18 onay perdesi. Düğmeye gerçek yoldan basılır; ne onay kutusu işaretlenir ne de
+        "aç" düğmesine dokunulur — bir ekran görüntüsü için kapı açılmaz. Kare tam da göstermek
+        istediği şeyi çizer: metin ve henüz basılamaz durumdaki düğme.
+      */
+      await win.webContents.executeJavaScript(`(() => {
+        const btn = document.querySelector('[data-adult-toggle]');
+        if (!btn || btn.disabled) return false;
+        btn.scrollIntoView({ block: 'center' });
+        btn.click();
+        return true;
+      })()`);
+      await new Promise((resolve) => setTimeout(resolve, 600));
     }
     if (SHOT_UI === 'fullscreen' || SHOT_UI === 'fullscreenpeek') {
       // Real click on the toolbar button: the shell must drop the sidebar/topbar and keep

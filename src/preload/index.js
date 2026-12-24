@@ -44,6 +44,8 @@ const bridge = {
     reset: () => ipcRenderer.invoke('engines:reset'),
     upsert: (engine) => ipcRenderer.invoke('engines:upsert', engine),
     remove: (id) => ipcRenderer.invoke('engines:remove', { id }),
+    /* +18 kapısı (1.4.5): açmak `confirm: true` ister, gizlemek her zaman serbesttir. */
+    setAdult: (on, confirm) => ipcRenderer.invoke('engines:adult', { on, confirm }),
   },
 
   tabs: {

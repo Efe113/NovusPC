@@ -6,6 +6,10 @@
  * brand-colour letter plate for the few brands whose vector is not shipped offline. Vite turns every
  * import below into a hashed URL inside the built bundle, so the app draws the file itself; replacing
  * `assets/engines/bing.svg` with the logo Microsoft publishes is all it takes for that to show up.
+ *
+ * Since 1.4.5 the table also covers the 18 gated (+18) engines. Their tiles exist in the bundle, but
+ * the rows themselves never reach this layer while the gate is closed — the main process filters the
+ * engine list, so a locked build cannot paint a single one of them.
  */
 
 import bing from '@assets/engines/bing.svg';
@@ -38,6 +42,31 @@ import wikipedia from '@assets/engines/wikipedia.svg';
 import wikipediaEn from '@assets/engines/wikipedia-en.svg';
 import yandex from '@assets/engines/yandex.svg';
 import youtube from '@assets/engines/youtube.svg';
+
+/*
+ * 1.4.5 · +18 seti. Bu 19 plaka demeti de pakette durur; kapalı kapının altında hiçbir arayüz
+ * onları çizmez, çünkü motor listesi ana süreçte süzülür (`src/main/adult.js`). Yani dosyaların
+ * varlığı bir sızıntı değil — satırlar gelmeden isimleri bile görünmez.
+ */
+import chaturbate from '@assets/engines/chaturbate.svg';
+import ehentai from '@assets/engines/ehentai.svg';
+import eporner from '@assets/engines/eporner.svg';
+import gelbooru from '@assets/engines/gelbooru.svg';
+import hclips from '@assets/engines/hclips.svg';
+import hdzog from '@assets/engines/hdzog.svg';
+import javdatabase from '@assets/engines/javdatabase.svg';
+import porncom from '@assets/engines/porncom.svg';
+import pornhub from '@assets/engines/pornhub.svg';
+import redtube from '@assets/engines/redtube.svg';
+import sunporno from '@assets/engines/sunporno.svg';
+import sxyprn from '@assets/engines/sxyprn.svg';
+import thegay from '@assets/engines/thegay.svg';
+import tnaflix from '@assets/engines/tnaflix.svg';
+import upornia from '@assets/engines/upornia.svg';
+import xhamster from '@assets/engines/xhamster.svg';
+import xnxx from '@assets/engines/xnxx.svg';
+import xozilla from '@assets/engines/xozilla.svg';
+import xvideos from '@assets/engines/xvideos.svg';
 
 /**
  * engine id (src/main/engines.js) -> logo URL. One entry per built-in engine, so the settings list,
@@ -74,6 +103,26 @@ export const ENGINE_LOGOS = {
   'wikipedia-en': wikipediaEn,
   yandex,
   youtube,
+  /* +18 satırları: id'ler src/main/engines.js ADULT_ENGINES ile bire aynı. */
+  chaturbate,
+  ehentai,
+  eporner,
+  gelbooru,
+  hclips,
+  hdzog,
+  javdatabase,
+  porncom,
+  pornhub,
+  redtube,
+  sunporno,
+  sxyprn,
+  thegay,
+  tnaflix,
+  upornia,
+  xhamster,
+  xnxx,
+  xozilla,
+  xvideos,
 };
 
 /** The logo of an engine record: its own file first, then anything the id happens to match. */

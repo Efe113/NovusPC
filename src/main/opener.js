@@ -13,6 +13,7 @@ const { spawn } = require('node:child_process');
 const { shell } = require('electron');
 const { detectBrowsers } = require('./browsers');
 const { buildUrl, buildSearchSteps, interpretInput } = require('./engines');
+const adult = require('./adult');
 const store = require('./store');
 
 const SWITCHES = {
@@ -137,8 +138,11 @@ async function openInBrowser(url, browserId, mode) {
 async function searchEverywhere(params) {
   const { query, engineIds, browserIds, mode, freshness = 'any', deep = false } = params;
   const data = store.get();
-  const plan = buildSearchSteps({ query, engines: data.engines, engineIds, freshness, deep });
-  const engines = data.engines.filter((e) => plan.steps.some((step) => step.id === e.id));
+  /* Kapalıysa +18 satırları havuzda yoktur: plan burada, isim/renk eşleşmesi burada, geçmiş
+     satırı da burada yalnızca görünen motorları görür. */
+  const pool = adult.visible(data.engines, data.settings);
+  const plan = buildSearchSteps({ query, engines: pool, engineIds, freshness, deep });
+  const engines = pool.filter((e) => plan.steps.some((step) => step.id === e.id));
   if (!plan.steps.length) return { ok: false, error: 'Seçili arama motoru yok' };
 
   const { browsers, defaultBrowserId } = await detectBrowsers();
@@ -173,17 +177,18 @@ async function searchEverywhere(params) {
  */
 async function runQuery(text, options = {}) {
   const data = store.get();
-  const parsed = interpretInput(text, data.engines);
+  const pool = adult.visible(data.engines, data.settings);
+  const parsed = interpretInput(text, pool);
   if (parsed.kind === 'url') {
     return { ...await openUrls({ urls: [parsed.url], ...options }), kind: 'url', url: parsed.url };
   }
   if (parsed.kind === 'bang') {
-    const engine = data.engines.find((e) => e.id === parsed.engineId);
+    const engine = pool.find((e) => e.id === parsed.engineId);
     return openUrls({ urls: [buildUrl(engine, parsed.query, { freshness: options.freshness })], ...options });
   }
   const preset = options.engineIds ?? (data.settings.searchPreset === 'all'
     ? undefined
-    : data.engines.filter((e) => e.enabled).map((e) => e.id));
+    : pool.filter((e) => e.enabled).map((e) => e.id));
   return searchEverywhere({ query: parsed.query, engineIds: preset, browserIds: options.browserIds, mode: options.mode, freshness: options.freshness, deep: options.deep });
 }
 

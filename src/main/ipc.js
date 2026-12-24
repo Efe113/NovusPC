@@ -29,6 +29,7 @@ const downloads = require('./downloads');
 const history = require('./history');
 const workspaces = require('./workspaces');
 const censor = require('./censor');
+const adult = require('./adult');
 const notes = require('./notes');
 const datapack = require('./datapack');
 const repair = require('./repair');
@@ -40,7 +41,7 @@ const update = require('./update');
 const lang = require('./lang');
 const fsGeo = require('./window-fullscreen');
 const { detectBrowsers } = require('./browsers');
-const { DEFAULT_ENGINES, CATEGORIES, buildUrl, buildSearchSteps, validateEngine } = require('./engines');
+const { ALL_ENGINES, CATEGORIES, buildUrl, buildSearchSteps, validateEngine } = require('./engines');
 const stream = require('./novus-stream');
 
 /** Set by `registerIpc`: `--selftest` / `--shot=` must never raise the first-run dialog. */
@@ -59,7 +60,10 @@ function snapshot() {
   return {
     settings: data.settings,
     links: data.links,
-    engines: data.engines,
+    /* +18 kapalıyken bu satırlar yığınan hiç yerinde yoktur (src/main/adult.js). Arayüzün
+       süzmek zorunda kaldığı bir "gizli" liste değil — gelen liste zaten görünen liste. */
+    engines: adult.visible(data.engines, data.settings),
+    adult: adult.status(data.settings, data.engines),
     history: data.history ?? [],
     searchLog: data.searchLog ?? [],
     categories: CATEGORIES,
@@ -117,6 +121,13 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, setWindowFullScreen, 
   // ---------------------------------------------------------------- data
   ipcMain.handle('data:get', () => snapshot());
   ipcMain.handle('settings:set', (_event, patch) => {
+    /* +18 kapısı (1.4.5): `settings:set` her alanı olduğu gibi yazar, tek istisnası bu yüzden burada,
+       yazımdan önce. Bayrağı buradan geçirmek, onay kutusu olmadan `engines:adult` atlamak demek olurdu;
+       düşürülen değer sessizdir çünkü meşru yol `engines:adult` ve o zaten kendi durumunu döndürüyor. */
+    if (patch && typeof patch === 'object' && adult.ADULT_SETTING in patch) {
+      const { [adult.ADULT_SETTING]: _smuggled, ...rest } = patch;
+      patch = rest;
+    }
     const next = store.setSettings(patch);
     /* The tray mirrors two of these switches, so it is re-armed on every write rather
        than guessed at per-key — an out-of-date checkbox is worse than a rebuild. */
@@ -188,7 +199,7 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, setWindowFullScreen, 
       const tabs = getTabs();
       if (!tabs) return { ok: false, error: 'Sekme sistemi hazır değil' };
       const data = store.get();
-      const plan = buildSearchSteps({ query, engines: data.engines, engineIds, freshness, deep });
+      const plan = buildSearchSteps({ query, engines: adult.visible(data.engines, data.settings), engineIds, freshness, deep });
       if (!plan.steps.length) return { ok: false, error: 'Seçili arama motoru yok' };
       /* 1.1.0: each step opens on the address built for it, and only the last one takes the
          foreground. Activating every tab in turn used to attach and detach the view once per step,
@@ -212,7 +223,7 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, setWindowFullScreen, 
 
   ipcMain.handle('search:preview', (_event, { query, engineIds, freshness = 'any', deep = false }) => {
     const data = store.get();
-    const plan = buildSearchSteps({ query, engines: data.engines, engineIds, freshness, deep });
+    const plan = buildSearchSteps({ query, engines: adult.visible(data.engines, data.settings), engineIds, freshness, deep });
     return {
       rows: plan.steps.map((step) => ({
         id: step.id,
@@ -229,16 +240,22 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, setWindowFullScreen, 
     };
   });
 
-  ipcMain.handle('engines:reset', () =>
-    store.update((data) => {
-      data.engines = DEFAULT_ENGINES.map((engine) => ({ ...engine }));
-    }).engines);
+  /* Varsayılana dönüş +18 satırlarını silmez: onlar da yerleşik katalog. Kapalıysa zaten
+     görünmezler; açıkken kullanıcının kendi yaptığı düzenlemeler ilk hâline döner. */
+  ipcMain.handle('engines:reset', () => {
+    const data = store.update((doc) => {
+      doc.engines = ALL_ENGINES.map((engine) => ({ ...engine }));
+    });
+    return { engines: adult.visible(data.engines, data.settings) };
+  });
 
   ipcMain.handle('engines:upsert', (_event, engine) => {
     // Partial updates (e.g. { id, enabled }) are merged with the stored engine inside
     // validateEngine; a create without a template fails there with a readable error.
     if (!engine?.id) return { error: 'id zorunlu' };
     const data = store.get();
+    const blocked = adult.guard(data.engines.find((e) => e.id === engine.id), data.settings);
+    if (blocked) return { error: blocked };
     const check = validateEngine(engine, data.engines, { create: engine.create === true });
     if (check.error) return check;
     const saved = check.engine;
@@ -247,14 +264,28 @@ function registerIpc({ getTabs, getWindow, refreshAppMenu, setWindowFullScreen, 
       if (index === -1) doc.engines.push(saved);
       else doc.engines[index] = { ...doc.engines[index], ...saved };
     });
-    return { engines: updated.engines, engine: updated.engines.find((e) => e.id === saved.id) };
+    return {
+      engines: adult.visible(updated.engines, updated.settings),
+      engine: adult.visible([updated.engines.find((e) => e.id === saved.id)], updated.settings)[0] ?? null,
+    };
   });
 
-  ipcMain.handle('engines:remove', (_event, { id }) => ({
-    engines: store.update((data) => {
-      data.engines = data.engines.filter((e) => e.id !== id);
-    }).engines,
-  }));
+  ipcMain.handle('engines:remove', (_event, { id }) => {
+    const data = store.get();
+    const blocked = adult.guard(data.engines.find((e) => e.id === id), data.settings);
+    if (blocked) return { error: blocked };
+    const updated = store.update((doc) => {
+      doc.engines = doc.engines.filter((e) => e.id !== id);
+    });
+    return { engines: adult.visible(updated.engines, updated.settings) };
+  });
+
+  /*
+   * +18 kapısı (1.4.5). Tek geçerli yol bu işleyici: `on: true` ancak `confirm: true` ile geçer,
+   * `on: false` her zaman serbesttir. Dönen `engines` görünen listenin kendisidir, böylece
+   * düğmeye basan arayüz ikinci bir tur beklemeden 19 çipi çizer.
+   */
+  ipcMain.handle('engines:adult', (_event, payload) => adult.setGate(payload ?? {}));
 
   // ----------------------------------------------------------------- tabs
   /* 1.1.0 (bug fix): the caller's options are forwarded, so a tab opened with an assigned address

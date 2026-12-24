@@ -13,6 +13,7 @@ import { Badge } from '../components/ui/badge';
 import { Input } from '../components/ui/input';
 import { Checkbox } from '../components/ui/controls';
 import { EngineLogo, Icon, SiteLogo } from '../components/icons';
+import AdultControl, { AdultNotice, AdultTag } from '../components/shell/AdultControl';
 import { SectionTitle, StatusDot } from '../components/ui/misc';
 
 /* Labels are built inside the component; only the stable keys live here. */
@@ -271,7 +272,8 @@ export default function SearchPage() {
               <CardTitle>{t('srch.enginesTitle')}</CardTitle>
               <CardDescription>{t('srch.enginesDesc', { count: engines.length })}</CardDescription>
             </div>
-            <CardAction>
+            <CardAction className="flex items-center gap-1.5">
+              <AdultControl />
               <Button size="sm" variant="ghost" onClick={() => selectEngines(engines.filter((e) => e.enabled).map((e) => e.id))}>
                 <Icon name="list-checks" size={14} />
                 {t('srch.enabledOnly')}
@@ -279,6 +281,7 @@ export default function SearchPage() {
             </CardAction>
           </CardHeader>
           <CardContent className="grid gap-3">
+            <AdultNotice />
             {categories.map(([category, list]) => (
               <div key={category}>
                 <div className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/70">{category}</div>
@@ -300,6 +303,7 @@ export default function SearchPage() {
                         </span>
                         <EngineLogo engine={engine} size={17} />
                         <span className="truncate">{engine.name}</span>
+                        {engine.adult === true ? <AdultTag className="ml-1.5" /> : null}
                         {engine.shortcut ? <span className="ml-auto text-[11px] text-muted-foreground">!{engine.shortcut}</span> : null}
                       </button>
                     );

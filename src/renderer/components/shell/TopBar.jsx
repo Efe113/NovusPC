@@ -10,6 +10,7 @@ import { cn } from '../../lib/cn';
 import { EVENTS, emit } from '../../lib/bus';
 import { OverlayAnchor } from '../../lib/overlay';
 import { EngineLogo, Icon } from '../icons';
+import AdultControl from './AdultControl';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Kbd } from '../ui/misc';
@@ -378,12 +379,15 @@ export default function TopBar({ onOpenPalette }) {
             >
               <EngineLogo engine={engine} size={14} />
               {engine.name}
+              {/* 1.4.5: kapı açılmışsa +18 satırı adının yanında da işaretli kalır. */}
+              {engine.adult === true ? <span className="text-[9.5px] font-semibold text-destructive">+18</span> : null}
             </button>
           );
         })}
         {!engines.length ? <span className="text-[12px] text-muted-foreground">{t('topbar.enginesLoading')}</span> : null}
 
         <div className="ml-auto flex shrink-0 items-center gap-1 pl-2 text-[11.5px] text-muted-foreground">
+          <AdultControl />
           <span className="tabular-nums">{t('topbar.enginesCount', { count: selectedEngines.length })}</span>
           {['fast', 'dev', 'all'].map((preset) => (
             <button

@@ -43,7 +43,7 @@ function Highlight({ text, indices }) {
 export default function CommandPalette({ open, onOpenChange }) {
   const t = useT();
   const { navigate } = useRoute();
-  const { links, settings, setSettings, browsers, selectedEngines, refreshBrowsers, refreshStream, stream, launchStream, openLink, data } = useNovus();
+  const { links, settings, setSettings, browsers, selectedEngines, refreshBrowsers, refreshStream, refreshData, stream, launchStream, openLink, data } = useNovus();
   const { submit } = useOmniSubmit();
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
@@ -143,6 +143,24 @@ export default function CommandPalette({ open, onOpenChange }) {
         hint: t('palette.action.censorListHint'),
         icon: 'shield',
         run: () => navigate('settings'),
+      },
+      {
+        /* 1.4.5: +18 kapısı. Palet satırı da aynı onay diyalogunu çağırır; kısa yol kapıyı dolanmaz. */
+        id: data?.adult?.unlocked ? 'adult-hide' : 'adult-show',
+        group: t('palette.group.actions'),
+        label: data?.adult?.unlocked ? t('palette.action.adultHide') : t('palette.action.adultShow'),
+        hint: data?.adult?.unlocked ? t('palette.action.adultHideHint') : t('palette.action.adultShowHint'),
+        icon: data?.adult?.unlocked ? 'eye-off' : 'shield-ban',
+        run: async () => {
+          if (data?.adult?.unlocked) {
+            const res = await api.engines.setAdult(false, false).catch((err) => ({ error: String(err?.message ?? err) }));
+            if (res?.error) return toast.error(res.error);
+            await refreshData();
+            return toast.info(t('adult.offToast'));
+          }
+          emit(EVENTS.adultAsk);
+          return null;
+        },
       },
       {
         id: 'rescan-browsers',
@@ -334,7 +352,7 @@ export default function CommandPalette({ open, onOpenChange }) {
     }));
 
     return [...routeItems, ...actions, ...workspaceItems, ...linkItems];
-  }, [navigate, browsers.length, stream, settings, links, data, workspaces, refreshBrowsers, refreshStream, launchStream, openLink, setSettings, t]);
+  }, [navigate, browsers.length, stream, settings, links, data, workspaces, refreshBrowsers, refreshStream, refreshData, launchStream, openLink, setSettings, t]);
 
   const byId = useMemo(() => new Map(commands.map((cmd) => [cmd.id, cmd])), [commands]);
 

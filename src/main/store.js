@@ -8,7 +8,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { app } = require('electron');
-const { DEFAULT_ENGINES } = require('./engines');
+const { ALL_ENGINES, reconcileEngines } = require('./engines');
 const design = require('./design');
 
 const FILE_NAME = 'novus-data.json';
@@ -88,6 +88,9 @@ function defaults() {
       /* 1.3.0: boşta kalan arka plan sekmeleri bu kadar dakika sonra uyutulur (src/main/tabs.js).
          0 kapalı; seçilebilir değerler 0 / 15 / 30 / 60. */
       sleepAfter: 30,
+      /* +18 motor kapısı (src/main/adult.js, 1.4.5). Varsayılan kapalı: 19 yetişkin motor depoda
+         durur ama hiçbir sınırdan geçmez. Yalnızca yaş bilgisi onaylanırsa açılır, tek tıkla kapanır. */
+      adultEngines: false,
       /* 1.1.0: Design Studio overrides (src/main/design.js). Empty means "every token at its
          shipped default" — the token table is the single source of truth for what a default is. */
       design: {},
@@ -100,7 +103,9 @@ function defaults() {
       diskShowFiles: true,
       diskBudgetMs: 9000,
     },
-    engines: DEFAULT_ENGINES.map((engine) => ({ ...engine })),
+    /* +18 satırları da yerleşik kataloğun parçasıdır; kapalıyken yalnızca buradaki `adult` bayrağı
+       onları gizler. Liste tek kaynaklı kalsın diye tümü tohumlanır, süzme `src/main/adult.js` işidir. */
+    engines: ALL_ENGINES.map((engine) => ({ ...engine })),
     links: starterLinks(),
     /* Yerleşik reklam engelleyici (src/main/adblock.js, 1.1.0). `enabled` is the master switch and
        `total` the lifetime counter; the per-session tally stays in memory so a blocked pixel never
@@ -204,10 +209,8 @@ class Store {
           design: design.sanitize({ ...base.settings.design, ...(parsed.settings?.design ?? {}) }),
         },
         // Engines are reconciled by id so new built-in engines appear after updates.
-        engines: base.engines.map((engine) => {
-          const saved = (parsed.engines ?? []).find((e) => e.id === engine.id);
-          return saved ? { ...engine, ...saved } : engine;
-        }).concat((parsed.engines ?? []).filter((e) => !base.engines.some((b) => b.id === e.id))),
+        // Tek söz `reconcileEngines` içinde: +18 bayrağı kaydedilmiş dosyadan değil katalogdan gelir.
+        engines: reconcileEngines(parsed.engines, base.engines),
         links: Array.isArray(parsed.links) ? parsed.links : base.links,
         /* Both are read field by field after a restore, so a half-written object from an older
            build must not arrive with missing keys. */

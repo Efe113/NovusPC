@@ -3,7 +3,9 @@
 /**
  * External search engines. None of this is a browser: Novus only builds the
  * query URL and hands it to a real, installed browser (or an embedded tab).
- * `{q}` is replaced with the URL-encoded query.
+ * `{q}` is replaced with the URL-encoded query. An engine may carry `space: '-'`
+ * (or `'+'`) to have the encoded blanks rewritten to that separator — some sites
+ * put the key in the path and reject `%20` there.
  */
 
 const DEFAULT_ENGINES = [
@@ -50,7 +52,112 @@ const DEFAULT_ENGINES = [
   { id: 'phind', name: 'Phind', shortcut: 'ph', category: 'yapay-zeka', color: '#5C5CFF', template: 'https://www.phind.com/search?q={q}', enabled: false },
 ];
 
-const CATEGORIES = ['genel', 'bilgi', 'bilim', 'video', 'kod', 'diger', 'yapay-zeka'];
+/**
+ * Novus'un kendi +18 plaka rengi: site hiçbir renk ilan etmediğinde kullanılır, marka rengi
+ * diye sunulmaz. Ölçüm 24.12.2026: her ana sayfa çekilip yalnızca işe yarar *ilan* okundu
+ * (`msapplication-TileColor` > `theme-color`); beyaz/near-siyah theme-color bir plaka değil,
+ * sayfa üst çubuğunun tonudur, o yüzden ADULT_PLATE'e düşer. CSS'teki sık renk frekansı
+ * (`#003399`, OneSignal'in `#5bbad5`'i) marka rengi olmadığı için hiç kullanılmadı.
+ */
+const ADULT_PLATE = '#7A1F2B';
+
+/*
+ * 1.4.5 · +18 motorlar. `adult: true` tek başına bir anahtar değil; bu satırlar ana süreçte
+ * `src/main/adult.js` kapısının arkasında durur. Kapalıyken ne arayüze, ne şeride, ne komut
+ * paletine, ne de bir arama koşusuna ulaşırlar — `!hub` gibi kısayollar bile çalışmaz.
+ *
+ * Şablonların 19'u da canlı doğrulandı (24.12.2026): örnek sorgu `apricot` ile HTTP 200 ve
+ * sorguyu geri döndüren gerçek bir sonuç sayfası veriyorlar. Bir adres ölüyse ya da yalnızca
+ * JS ile çiziliyse listeye alınmadı (youporn, beeg, cam4, xtube, rule34, nhentai, danbooru, iafd …).
+ * Kullanıcının aklında kalan adıyla **sxyporn** da aynı denetimden geçti: `sxyporn.com` bugün
+ * park edilmiş bir reklam sayfası (ww38 alt alanı, "RELATED SEARCHES / Sponsored"), arama
+ * motoru değil; markanın canlı adresi `sxyprn.com` ve satır onun üzerine kuruldu.
+ *
+ * `enabled: false` bilinçli: +18 kapısı açılmak ile bu motorların her sorguyu 19 sekmeye
+ * dağıtması aynı şey değildir. Açılışta hepsi listeye eklenir, hiçbiri seçili gelmez.
+ */
+const ADULT_ENGINES = [
+  // --- video ---
+  { id: 'pornhub', name: 'Pornhub', shortcut: 'hub', category: 'yetişkin', color: ADULT_PLATE, template: 'https://www.pornhub.com/video/search?search={q}', enabled: false, adult: true },
+  { id: 'xvideos', name: 'XVideos', shortcut: 'xv', category: 'yetişkin', color: '#000000', template: 'https://www.xvideos.com/?k={q}', enabled: false, adult: true },
+  { id: 'xhamster', name: 'xHamster', shortcut: 'xh', category: 'yetişkin', color: ADULT_PLATE, template: 'https://xhamster.com/search/{q}', enabled: false, adult: true },
+  { id: 'xnxx', name: 'XNXX', shortcut: 'xx', category: 'yetişkin', color: '#000063', template: 'https://www.xnxx.com/search/{q}', enabled: false, adult: true },
+  { id: 'redtube', name: 'RedTube', shortcut: 'rt', category: 'yetişkin', color: ADULT_PLATE, template: 'https://www.redtube.com/?search={q}', enabled: false, adult: true },
+  { id: 'eporner', name: 'Eporner', shortcut: 'ep', category: 'yetişkin', color: '#AE0000', template: 'https://www.eporner.com/search/{q}/', enabled: false, adult: true },
+  { id: 'sunporno', name: 'SunPorno', shortcut: 'sun', category: 'yetişkin', color: ADULT_PLATE, template: 'https://www.sunporno.com/s/{q}/', enabled: false, adult: true },
+  { id: 'hdzog', name: 'HDZog', shortcut: 'hz', category: 'yetişkin', color: ADULT_PLATE, template: 'https://hdzog.com/search/1/?s={q}', enabled: false, adult: true },
+  { id: 'xozilla', name: 'Xozilla', shortcut: 'xz', category: 'yetişkin', color: ADULT_PLATE, template: 'https://www.xozilla.com/search/{q}/', enabled: false, adult: true },
+  { id: 'hclips', name: 'HClips', shortcut: 'hc', category: 'yetişkin', color: ADULT_PLATE, template: 'https://hclips.com/search/{q}/', enabled: false, adult: true },
+  { id: 'upornia', name: 'Upornia', shortcut: 'up', category: 'yetişkin', color: '#DA532C', template: 'https://upornia.com/search/{q}/', enabled: false, adult: true },
+  { id: 'porncom', name: 'Porn.com', shortcut: 'pc', category: 'yetişkin', color: ADULT_PLATE, template: 'https://www.porn.com/search/{q}', enabled: false, adult: true },
+  { id: 'thegay', name: 'TheGay', shortcut: 'tg', category: 'yetişkin', color: '#212733', template: 'https://thegay.com/search/?keyword={q}', enabled: false, adult: true },
+  { id: 'tnaflix', name: 'TNAFlix', shortcut: 'tnf', category: 'yetişkin', color: ADULT_PLATE, template: 'https://www.tnaflix.com/search?q={q}', enabled: false, adult: true },
+  /* Boşluk tire olur: sitenin kendi arama kutusu "latex dress" → `/latex-dress.html` üretiyor, yol
+     içinde `%20` ise "Access Denied" dönüyor (tarayıcıda ölçüm 24.12.2026). */
+  { id: 'sxyprn', name: 'SxyPrn', shortcut: 'sxy', category: 'yetişkin', color: ADULT_PLATE, template: 'https://www.sxyprn.com/{q}.html', space: '-', enabled: false, adult: true },
+  // --- cam / gallery ---
+  { id: 'chaturbate', name: 'Chaturbate', shortcut: 'cb', category: 'yetişkin', color: ADULT_PLATE, template: 'https://chaturbate.com/search/?query={q}', enabled: false, adult: true },
+  { id: 'ehentai', name: 'E-Hentai', shortcut: 'eh', category: 'yetişkin', color: ADULT_PLATE, template: 'https://e-hentai.org/?f_search={q}', enabled: false, adult: true },
+  { id: 'gelbooru', name: 'Gelbooru', shortcut: 'gb', category: 'yetişkin', color: ADULT_PLATE, template: 'https://gelbooru.com/index.php?page=post&s=list&tags={q}', enabled: false, adult: true },
+  { id: 'javdatabase', name: 'JAV Database', shortcut: 'jav', category: 'yetişkin', color: '#9F00A7', template: 'https://www.javdatabase.com/?s={q}', enabled: false, adult: true },
+];
+
+/** Depoya tohumlanan liste: normal katalog önce, kapılı +18 seti sonra. */
+const ALL_ENGINES = [...DEFAULT_ENGINES, ...ADULT_ENGINES];
+
+/** Kategori adı ham veri olarak Türkçe kalır (diğer kategoriler de öyle); etiketi arayüz çevirir. */
+const ADULT_CATEGORY = 'yetişkin';
+/**
+ * Tercih anahtarı. Yalnızca gerçek `true` açar; eksik/`false`/`"1"`/`1`/`"yes"` kapalıdır.
+ * İstisna string `"true"`: perde çekimleri (`scripts/shots.cjs`) ayarları belleğe ham yazar, o
+ * yüzden `--set=adultEngines=true` burada meşru bir açık anlamına gelir. Yine de kapıyı asıl
+ * açan tek yol `adult.setGate`dir; `settings:set` bu anahtarı taşımaz.
+ */
+const ADULT_SETTING = 'adultEngines';
+
+const CATEGORIES = ['genel', 'bilgi', 'bilim', 'video', 'kod', 'diger', 'yapay-zeka', ADULT_CATEGORY];
+
+/** Yalnızca bayrağın kendisi söyler; adı, adresi ya da kategorisi +18 hakkında hiçbir şey ifade etmez. */
+function isAdultEngine(engine) {
+  return engine?.adult === true;
+}
+
+/**
+ * Bir tercihin gösterebileceği motorlar. Saf fonksiyon: ana süreçteki her sınır (snapshot,
+ * arama planı, `!bang` havuzu) bunu çağırır, böylece kapalıyken gizli kalmaları bir
+ * arayüz kuralı değil, veri kuralı olur.
+ * @param {object[]} engines katalog/mağaza listesi
+ * @param {object} [settings] `adultEngines` tercihini taşıyan nesne
+ */
+function visibleEngines(engines, settings) {
+  const list = Array.isArray(engines) ? engines : [];
+  return settings?.[ADULT_SETTING] === true || settings?.[ADULT_SETTING] === 'true' ? list : list.filter((engine) => !isAdultEngine(engine));
+}
+
+/**
+ * Kayıtlı motor listesini katalogla birleştirir — depo yüklemesi ile yedek geri yüklemesi aynı
+ * sözü versin diye tek yerde. Üç şey garantidir:
+ *  • yerleşik satır katalogun kendi sırasından gelir, eksikse listeden hiç düşmez,
+ *  • kullanıcının yazdığı alanlar varsayılanın üstüne biner,
+ *  • +18 bayrağı yalnızca kataloğun işaretidir: elle yazılmış ya da eski sürümden gelmiş bir
+ *    belge bayrağı silemez, kendi satırına koyamaz.
+ * @param {object[]} list okunacak liste (nullable)
+ * @param {object[]} [shipped] katalog; varsayılan tohumlanan liste
+ */
+function reconcileEngines(list, shipped = ALL_ENGINES) {
+  const rows = (Array.isArray(list) ? list : []).filter((row) => row && typeof row === 'object' && row.id);
+  const byId = new Map(rows.map((row) => [String(row.id), row]));
+  const kept = shipped.map((base) => {
+    const saved = byId.get(base.id);
+    byId.delete(base.id);
+    const { adult: _flag, ...clean } = saved ? { ...base, ...saved } : { ...base };
+    return base.adult === true ? { ...clean, adult: true } : clean;
+  });
+  return kept.concat([...byId.values()].map((row) => {
+    const { adult: _flag, ...clean } = row;
+    return clean;
+  }));
+}
 
 /** Freshness windows, mapped per engine in buildUrl (engines that ignore it stay untouched). */
 const FRESHNESS = {
@@ -63,7 +170,11 @@ const FRESHNESS = {
 /** Build a runnable URL for one engine + query. */
 function buildUrl(engine, query, options = {}) {
   const { freshness = 'any', now = Date.now() } = options ?? {};
-  const encoded = encodeURIComponent(query);
+  /* `space`: some engines put the key in the path and reject `%20` there, so their own search box
+     writes the separator instead. Only a literal '-' or '+' changes the encoding. */
+  const encoded = engine.space === '-' || engine.space === '+'
+    ? encodeURIComponent(query).replace(/%20/g, engine.space)
+    : encodeURIComponent(query);
   let url = engine.template.includes('{q}')
     ? engine.template.replace(/\{q\}/g, encoded)
     : `${engine.template}${engine.template.includes('?') ? '&' : '?'}q=${encoded}`;
@@ -192,7 +303,13 @@ function validateEngine(input, engines = [], { create = false } = {}) {
   const color = COLOR_RE.test(String(merged.color ?? '')) ? String(merged.color) : (existing?.color ?? '#7C8894');
   const enabled = merged.enabled === undefined ? true : Boolean(merged.enabled);
   const engine = { id, name, shortcut, category, color, template, enabled };
+  /* +18 bayrağı satıcının (yani arayüzün) sözü olamaz: yalnızca kayıtlı satırdan taşınır. Böylece
+     bir düzenleme gizli bir motoru açığa çıkaramaz, bir kullanıcı da kendi motoruna bayrak koyup
+     onu kalıcı olarak görünemez hâle getiremez. */
+  if (existing?.adult === true) engine.adult = true;
   if (merged.preset) engine.preset = merged.preset;
+  /* Boşluk çevirisi bir biçim anahtarıdır, ayrıcalık değil: yalnızca tire ya da artı kabul edilir. */
+  if (merged.space === '-' || merged.space === '+') engine.space = merged.space;
   return { engine };
 }
 
@@ -218,4 +335,7 @@ function interpretInput(text, engines) {
   return { kind: 'search', query: input };
 }
 
-module.exports = { DEFAULT_ENGINES, CATEGORIES, FRESHNESS, buildUrl, interpretInput, parseQuery, buildSearchSteps, validateEngine };
+module.exports = {
+  DEFAULT_ENGINES, ADULT_ENGINES, ALL_ENGINES, ADULT_CATEGORY, ADULT_SETTING, ADULT_PLATE,
+  CATEGORIES, FRESHNESS, buildUrl, interpretInput, isAdultEngine, parseQuery, buildSearchSteps, reconcileEngines, validateEngine, visibleEngines,
+};

@@ -15,6 +15,7 @@ import { applyDesign, DESIGN_GROUPS, DESIGN_TOKENS, DESIGN_COUNT } from '../lib/
 import { Select, useOpenModes } from '../components/ui/select';
 import { Dialog, DialogBody, DialogContent } from '../components/ui/dialog';
 import { EngineLogo, Icon } from '../components/icons';
+import AdultControl, { AdultNotice, AdultTag } from '../components/shell/AdultControl';
 import { BrowserLogo } from '../components/icons/brand';
 import { EmptyState, Kbd } from '../components/ui/misc';
 import { LayoutPreview, TAB_LAYOUTS, layoutName } from '../components/browser/TabStrip';
@@ -2096,6 +2097,11 @@ function ShortcutsCard() {
 /* ------------------------------------------------------------ engine table */
 
 const ENGINE_PAGE = 12;
+/*
+ * Yalnızca ana süreç hiç kategori vermediğinde kullanılan düşüş listesi. +18 kategorisi burada
+ * tutulmaz: o satırlar zaten ana sürecin yolladığı listeyle gelir, yani `categories` dolu olur.
+ * Sözlük dışına çıkan tek bir arayüz metni bile bu dosyada duramaz (selftest bu satırı tarar).
+ */
 const ENGINE_CATEGORY_FALLBACK = ['genel', 'bilgi', 'video', 'kod', 'diger', 'yapay-zeka', 'bilim'];
 const ENGINE_ID_RE = /^[a-z0-9][a-z0-9-]{0,23}$/;
 const EMPTY_ENGINE_FORM = { id: '', name: '', template: '', shortcut: '', category: 'diger', color: '#7C8894' };
@@ -2164,6 +2170,7 @@ function EngineTable({ categories, onSaved }) {
           </CardDescription>
         </div>
         <CardAction className="flex flex-wrap items-center gap-1.5">
+          <AdultControl />
           <div className="relative w-[168px]">
             <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground">
               <Icon name="search" size={13} />
@@ -2187,6 +2194,7 @@ function EngineTable({ categories, onSaved }) {
         </CardAction>
       </CardHeader>
       <CardContent className="grid grid-cols-1 gap-1.5">
+        <AdultNotice />
         {!visible.length ? (
           <EmptyState icon="search-x" title={t('eng.empty')} hint={t('eng.emptyHint')} />
         ) : (
@@ -2349,6 +2357,7 @@ function EngineRow({ engine, categories, onSaved, onRemove }) {
         data-engine-field="shortcut"
       />
       <div className="flex items-center justify-end gap-1">
+        {engine.adult === true ? <AdultTag /> : null}
         {engine.enabled === false ? <Badge variant="muted">{t('eng.off')}</Badge> : null}
         <Button
           size="icon-sm"

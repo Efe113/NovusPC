@@ -18,7 +18,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { DEFAULT_ENGINES } = require('../src/main/engines');
+const { ALL_ENGINES } = require('../src/main/engines');
 
 const ROOT = path.join(__dirname, '..');
 const ICON_DIR = path.join(ROOT, 'node_modules', 'simple-icons', 'icons');
@@ -125,7 +125,7 @@ function main() {
   let authored = 0;
   let plated = 0;
 
-  for (const engine of DEFAULT_ENGINES) {
+  for (const engine of ALL_ENGINES) {
     const slug = Object.prototype.hasOwnProperty.call(SLUGS, engine.id) ? SLUGS[engine.id] : null;
     const brand = slug ? brands.get(slug) : null;
     const iconFile = slug ? path.join(ICON_DIR, `${slug}.svg`) : null;
@@ -145,7 +145,9 @@ function main() {
     } else {
       plated += 1;
       const letter = /^[A-Za-z]/.test(engine.name) ? engine.name.charAt(0).toUpperCase() : '?';
-      note = 'Resmî vektör pakette yok: marka rengi + harf plakası. Gerçek logoyu bu dosyanın yerine koyun.';
+      note = engine.adult === true
+        ? 'Resmî vektör pakette yok (+18): harf plakası. Plak rengi markanın kendi <meta> beyanı, yoksa Novus +18 plakası. Gerçek logoyu bu dosyanın yerine koyun.'
+        : 'Resmî vektör pakette yok: marka rengi + harf plakası. Gerçek logoyu bu dosyanın yerine koyun.';
       body = [
         `<text x="12" y="12" fill="${inkFor(plate)}" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" text-anchor="middle" dominant-baseline="central">${esc(letter)}</text>`,
       ];
@@ -156,7 +158,7 @@ function main() {
   }
 
   const extra = fs.existsSync(OUT_DIR)
-    ? fs.readdirSync(OUT_DIR).filter((name) => name.endsWith('.svg') && !DEFAULT_ENGINES.some((engine) => `${engine.id}.svg` === name))
+    ? fs.readdirSync(OUT_DIR).filter((name) => name.endsWith('.svg') && !ALL_ENGINES.some((engine) => `${engine.id}.svg` === name))
     : [];
   console.log(`assets/engines: ${rows.length} engine tile(s) — ${official} official vector, ${authored} authored, ${plated} brand-colour plate`);
   if (extra.length) console.log('note: hand placed file(s) kept: ' + extra.join(', '));

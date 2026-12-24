@@ -16,6 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { app } = require('electron');
 const store = require('./store');
+const { reconcileEngines } = require('./engines');
 
 const FORMAT = 'novus-backup';
 const MAX_REG_BYTES = 6 * 1024 * 1024; // per .reg file
@@ -147,7 +148,9 @@ function importBackup(targetFile) {
     store.update((data) => {
       data.settings = { ...base.settings, ...(incoming.settings ?? {}) };
       if (Array.isArray(incoming.links)) data.links = incoming.links;
-      if (Array.isArray(incoming.engines) && incoming.engines.length) data.engines = incoming.engines;
+      /* Eski bir yedek 30 satır getirirse +18 satırları kaybolur; elle silinmiş bir `adult`
+         bayrağı ise kapıyı kapatırdı. Liste yeniden katalogla birleştirilir. */
+      if (Array.isArray(incoming.engines) && incoming.engines.length) data.engines = reconcileEngines(incoming.engines, base.engines);
       if (Array.isArray(incoming.profiles)) data.profiles = incoming.profiles;
       if (Array.isArray(incoming.profileLog)) data.profileLog = incoming.profileLog;
       if (Array.isArray(incoming.scheduleLog)) data.scheduleLog = incoming.scheduleLog;

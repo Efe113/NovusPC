@@ -94,6 +94,10 @@ const OVERLAYS = {
   private: { route: 'browser', ui: ['--ui=private'], set: [] },
   notes: { route: 'browser', ui: ['--ui=notes'], set: [] },
   censorcard: { route: 'settings', ui: ['--ui=censorcard'], set: [] },
+  /* 1.4.5: +18. `adultgate` onay perdesini açar (kapı hâlâ kapalı, düğme basılamaz), `adult` ise
+     kapıyı açık çeker — tercih yalnızca bellekte verilir, `--set=` diske hiçbir şey yazmaz. */
+  adultgate: { route: 'hub', ui: ['--ui=adultgate'], set: ['--set=adultEngines=false'] },
+  adult: { route: 'search', ui: ['--ui=adult'], set: ['--set=adultEngines=true'] },
 };
 // 'tabs' is not a route either: it shoots the browser page once per tab structure,
 // so the five layouts can be reviewed side by side.

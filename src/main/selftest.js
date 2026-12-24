@@ -19,7 +19,8 @@ const store = require('./store');
 const cleaner = require('./cleaner');
 const { detectBrowsers } = require('./browsers');
 const { buildArgv, normalizeUrl } = require('./opener');
-const { buildUrl, interpretInput, DEFAULT_ENGINES, CATEGORIES, parseQuery, buildSearchSteps, validateEngine } = require('./engines');
+const { buildUrl, interpretInput, DEFAULT_ENGINES, ADULT_ENGINES, ALL_ENGINES, ADULT_CATEGORY, ADULT_SETTING, CATEGORIES, parseQuery, buildSearchSteps, validateEngine, visibleEngines, reconcileEngines } = require('./engines');
+const adult = require('./adult');
 const stream = require('./novus-stream');
 const startup = require('./startup');
 const procs = require('./procs');
@@ -194,9 +195,149 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
     assert.ok(CATEGORIES.includes('bilim'), 'bilim kategorisi yok');
   });
 
+  /*
+   * 1.4.5 · +18 kataloğu. Kapının arkasında ne olduğunu kendisi söylemeyen bir liste yok: 19 satır,
+   * tekil kimlik/kısayol, hepsi kapalı doğar. `enabled: false` bilinçli — kapıyı açmak ile her sorguyu
+   * 19 sekmeye dağıtmak aynı şey değildir.
+   */
+  await check('adult catalogue: 19 gated engines, no id or shortcut collision', () => {
+    assert.equal(ADULT_ENGINES.length, 19, '+18 motor sayısı 19 değil');
+    assert.equal(ADULT_ENGINES.length, adult.COUNT, 'katalog ile kapı modülünün sayısı ayrı');
+    assert.equal(ALL_ENGINES.length, DEFAULT_ENGINES.length + ADULT_ENGINES.length, 'ALL_ENGINES iki seti toplamıyor');
+    assert.equal(new Set(ALL_ENGINES.map((e) => e.id)).size, ALL_ENGINES.length, '+18 kimliği mevcut motorla çakışıyor');
+    assert.equal(new Set(ALL_ENGINES.map((e) => e.shortcut)).size, ALL_ENGINES.length, '+18 kısayolu mevcut motorla çakışıyor');
+    const categories = new Set(CATEGORIES);
+    for (const engine of ADULT_ENGINES) {
+      assert.equal(engine.adult, true, `${engine.id}: adult bayrağı yok`);
+      assert.equal(engine.enabled, false, `${engine.id}: +18 motoru varsayılan açık başlıyor`);
+      assert.equal(engine.category, ADULT_CATEGORY, `${engine.id}: kategori +18 değil`);
+      assert.ok(categories.has(engine.category), `${engine.id}: bilinmeyen kategori ${engine.category}`);
+      assert.ok(/^https:\/\//.test(engine.template) && engine.template.includes('{q}'), `${engine.id}: şablon hatalı`);
+      assert.ok(/^#[0-9a-f]{6}$/i.test(engine.color), `${engine.id}: plaka rengi altıgen değil`);
+      assert.ok(!DEFAULT_ENGINES.some((e) => e.id === engine.id || e.shortcut === engine.shortcut), `${engine.id}: düz kataloğuyla çakışıyor`);
+    }
+    assert.ok(CATEGORIES.includes(ADULT_CATEGORY), '+18 kategorisi CATEGORIES içinde yok');
+    assert.equal(ALL_ENGINES.filter((e) => e.adult === true).length, 19, 'bayraklı satır sayısı 19 değil');
+    /* `space` bir biçim anahtarıdır: site anahtarı yolun içine koyan motorlarda `%20` reddedilir.
+       Yalnızca tire/artı geçerli, başka bir değer zinciri bozar — bu yüzden burada kilitlenir. */
+    const sxy = ADULT_ENGINES.find((e) => e.id === 'sxyprn');
+    assert.equal(sxy?.space, '-', 'sxyprn satırında boşluk çevirisi yok');
+    assert.equal(buildUrl(sxy, 'latex dress'), 'https://www.sxyprn.com/latex-dress.html', 'boşluk tireye dönüşmedi');
+    assert.equal(buildUrl(sxy, 'apricot'), 'https://www.sxyprn.com/apricot.html', 'tek kelime şablonu bozuldu');
+    assert.equal(buildUrl(ADULT_ENGINES[0], 'latex dress'), 'https://www.pornhub.com/video/search?search=latex%20dress', '`space` diğer motora sıçradı');
+    for (const engine of ADULT_ENGINES) {
+      assert.ok(engine.space === undefined || engine.space === '-' || engine.space === '+', `${engine.id}: geçersiz space`);
+    }
+  });
+
+  /*
+   * Sızıntı testi birim testi olarak yapılabilir, çünkü kural tek bir saf süzgeçte durur. Kötü
+   * değerlerin hepsi kapalı sayılır; tek istisna perde çekiminin ham stringi (`"true"`).
+   */
+  await check('adult filter: locked settings never return the gated rows', () => {
+    const plain = DEFAULT_ENGINES.length;
+    assert.equal(visibleEngines(ALL_ENGINES, {}).length, plain, 'tercihsiz yığın +18 gösterdi');
+    assert.equal(visibleEngines(ALL_ENGINES, undefined).length, plain, 'tanımsız ayar +18 gösterdi');
+    assert.equal(visibleEngines(ALL_ENGINES, { [ADULT_SETTING]: false }).length, plain, 'false açık sayıldı');
+    for (const smuggled of ['1', 1, 'yes', 'on', {}, [], 'TRUE', 'True']) {
+      assert.equal(visibleEngines(ALL_ENGINES, { [ADULT_SETTING]: smuggled }).length, plain, `${JSON.stringify(smuggled)} açık sayıldı`);
+    }
+    assert.equal(visibleEngines(ALL_ENGINES, { [ADULT_SETTING]: true }).length, ALL_ENGINES.length, 'true kapalı kaldı');
+    assert.equal(visibleEngines(ALL_ENGINES, { [ADULT_SETTING]: 'true' }).length, ALL_ENGINES.length, 'perde çekimi stringi tanınmadı');
+    assert.ok(!visibleEngines(ALL_ENGINES, {}).some((e) => e.adult === true), 'kapalı listede +18 satırı var');
+    /* Süzgeç listeden değil bayraktan okur: adı/kısayolu +18 gibi duran düz bir satır düşmez. */
+    assert.equal(visibleEngines([{ id: 'hub-ish', shortcut: 'hub', adult: false }], {}).length, 1, 'bayraksız satır süzüldü');
+    /* Bir bang kapalıyken çözümlenemez: `interpretInput` havuzu süzülmüş listeyi görür. */
+    assert.equal(interpretInput('!hub test', visibleEngines(ALL_ENGINES, {})).kind, 'search', 'kapalıyken !hub çalıştı');
+    assert.equal(interpretInput('!hub test', visibleEngines(ALL_ENGINES, { [ADULT_SETTING]: true })).engineId, 'pornhub', 'açıkken !hub çözümlenmedi');
+    /* Arama planı da aynı havuzu kullanır: kapalıyken +18 adımı üretilemez. */
+    const locked = buildSearchSteps({ query: 'apricot', engines: visibleEngines(ALL_ENGINES, {}), engineIds: ADULT_ENGINES.map((e) => e.id) });
+    assert.equal(locked.steps.length, 0, 'kapalıyken +18 motorlara plan kuruldu');
+  });
+
+  /*
+   * Kapının kendisi: açmak literal onay ister, kapatmak istemez. Depoya dokunmadan ölçmek için
+   * mevcut tercih sonunda geri yüklenir.
+   */
+  await check('adult gate: opening needs a literal confirm, closing never does', () => {
+    const previous = store.get().settings[ADULT_SETTING];
+    adult.setGate({ on: false });
+    try {
+      const refused = adult.setGate({ on: true });
+      assert.equal(typeof refused?.error, 'string', 'onaysız açlık reddedilmedi');
+      assert.notEqual(refused?.unlocked, true, 'onaysız açlık kapıyı açtı');
+      for (const weak of [false, 'true', 1, 'yes', null, undefined]) {
+        const again = adult.setGate({ on: true, confirm: weak });
+        assert.equal(typeof again?.error, 'string', `confirm=${JSON.stringify(weak)} kabul edildi`);
+      }
+      assert.equal(adult.unlocked(store.get().settings), false, 'reddedilen istek tercihi değiştirdi');
+      assert.equal(adult.visible().length, DEFAULT_ENGINES.length, 'reddedilen istekten sonra liste açıldı');
+
+      const opened = adult.setGate({ on: true, confirm: true });
+      assert.equal(opened?.unlocked, true, 'onaylı açlık kapıyı açmadı');
+      assert.equal(opened?.engines?.length, ALL_ENGINES.length, 'açık liste 49 motor vermedi');
+      const status = opened?.status ?? {};
+      assert.equal(status.total, 19, 'durum +18 sayısını bildirmiyor');
+      assert.equal(status.shown, 19, 'durum gösterilen sayıyı bildirmiyor');
+      assert.equal(status.hidden, 0, 'durum gizli sayıyı sıfırlamadı');
+      assert.deepEqual(status.autoSelected, [], 'kapı açılmakla bir +18 motor seçili geldi');
+      assert.equal(adult.guard(ADULT_ENGINES[0]), null, 'açık kapı kendi satırını engelliyor');
+
+      const closed = adult.setGate({ on: false });
+      assert.equal(closed?.unlocked, false, 'kapatma onay istedi');
+      assert.equal(closed?.engines?.length, DEFAULT_ENGINES.length, 'kapatınca liste süzülmedi');
+      assert.equal(closed?.status?.hidden, 19, 'kapatınca gizli sayısı 19 olmadı');
+      assert.equal(typeof adult.guard(ADULT_ENGINES[0]), 'string', 'kapalı kapı kendi satırını serbest bıraktı');
+      assert.equal(adult.guard(DEFAULT_ENGINES[0]), null, 'kapı düz motoru da engelliyor');
+      /* Kapatma her koşulda geçerli: payload hiç olmazsa da kapı kapanır. */
+      assert.equal(adult.setGate({ on: true, confirm: true }).unlocked, true, 'tekrar açma başarısız');
+      assert.equal(adult.setGate({}).unlocked, false, 'boş payload kapıyı kapatmadı');
+    } finally {
+      store.setSettings({ [ADULT_SETTING]: previous === true });
+    }
+  });
+
+  /*
+   * Bayrağın kökeni kataloğun kendisidir: kullanıcı satırı düzenleyerek ya da eski bir yedeği
+   * geri yükleyerek bir satırı +18 dışına (ya da içine) taşıyamaz.
+   */
+  await check('adult flag survives edits, restores and engine validation', () => {
+    const hub = ADULT_ENGINES[0];
+    /* Kullanıcı adını/şablonunu değiştirirse bayrak ve kapalı varsayılan yerinde kalır. */
+    const edited = reconcileEngines([{ ...hub, name: 'Benim motorum', template: 'https://example.com/?q={q}', adult: false }], ALL_ENGINES);
+    const row = edited.find((e) => e.id === hub.id);
+    assert.equal(row.adult, true, 'kullanıcı düzenlemesi +18 bayrağını sildi');
+    assert.equal(row.name, 'Benim motorum', 'kullanıcı düzenlemesi kayboldu');
+    assert.equal(row.enabled, false, 'bayraklı satır açık duruma geçti');
+    /* Özel bir satır bayrağı taklit edemez; katalogda olmayan satır düz motor olarak kalır. */
+    const custom = reconcileEngines([{ id: 'benim', name: 'Benim', template: 'https://example.com/?q={q}', adult: true }], ALL_ENGINES);
+    const mine = custom.find((e) => e.id === 'benim');
+    assert.equal(mine?.adult, undefined, 'özel satır +18 rolüne büründü');
+    assert.equal(custom.length, ALL_ENGINES.length + 1, 'özel satır listeye eklenmedi');
+    assert.equal(custom.filter((e) => e.adult === true).length, 19, 'birleştirme +18 sayısını bozdu');
+    /* Yerleşik satır listeden düşürülmüşse geri gelir: kapıyı kapatmak satırı kaybetmek değildir. */
+    assert.ok(reconcileEngines([], ALL_ENGINES).some((e) => e.id === hub.id && e.adult === true), 'düşürülen +18 satırı geri gelmedi');
+    assert.equal(reconcileEngines(null, ALL_ENGINES).length, ALL_ENGINES.length, 'bozuk liste tohumu bozdu');
+    /* validateEngine beyaz listeyle yeniden kurar; bayrak yalnızca kayıtlı satırdan taşınır. */
+    const carried = validateEngine({ id: hub.id, name: 'Yeni ad', template: hub.template }, ALL_ENGINES).engine;
+    assert.equal(carried?.adult, true, 'upsert +18 bayrağını düşürdü');
+    const copy = validateEngine({ id: hub.id, name: 'Yeni ad', template: hub.template, adult: true }, DEFAULT_ENGINES).engine;
+    assert.equal(copy?.adult, undefined, 'bayrak olmayan satıra yapıştı');
+    const fresh = validateEngine({ id: 'benim-x', name: 'X', template: 'https://example.com/?q={q}', adult: true }, ALL_ENGINES).engine;
+    assert.equal(fresh?.adult, undefined, 'yeni motor +18 doğdu');
+    /* `space` de bayrak gibi satırla gelir: düzenlemede korunur, uydurma değer beyaz listeden düşer. */
+    const sxy = ADULT_ENGINES.find((e) => e.id === 'sxyprn');
+    const keptSpace = validateEngine({ id: sxy.id, name: 'Yeni ad', template: sxy.template }, ALL_ENGINES).engine;
+    assert.equal(keptSpace?.space, '-', 'düzenleme boşluk çevirisini düşürdü');
+    const badSpace = validateEngine({ id: 'benim-y', name: 'Y', template: 'https://example.com/{q}', space: '../' }, ALL_ENGINES).engine;
+    assert.equal(badSpace?.space, undefined, 'geçersiz space beyaz listeye girdi');
+  });
+
   /* 1.1.0 (madde 9): an engine's icon is a file, not a hand drawn glyph table. Every built-in engine
-     owns a tile under assets/engines/, the renderer imports those files and nothing else. */
-  await check('engine logos: one brand file per built-in engine, wired through the bundle', () => {
+     owns a tile under assets/engines/, the renderer imports those files and nothing else.
+     1.4.5: the table widened to ALL_ENGINES — the 19 gated rows are drawn from a file too, so the
+     bundle must carry their tiles even though a locked build never asks for them. */
+  await check('engine logos: one brand file per catalogue engine, wired through the bundle', () => {
     const root = path.join(__dirname, '..', '..');
     /* Inside a packaged build there is no repository: the generator, the Vite config and the source
        tiles stay outside the archive, but the renderer bundle carries the emitted copy of every one
@@ -206,9 +347,9 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
     const logoFile = path.join(root, 'src', 'renderer', 'components', 'icons', 'engine-logos.js');
     const module = fs.readFileSync(logoFile, 'utf8');
     const imports = [...module.matchAll(/from\s+'@assets\/engines\/([^']+)'/g)].map((match) => match[1]);
-    assert.equal(imports.length, DEFAULT_ENGINES.length, `logo içe aktarma sayısı ${imports.length}, motor ${DEFAULT_ENGINES.length}`);
+    assert.equal(imports.length, ALL_ENGINES.length, `logo içe aktarma sayısı ${imports.length}, motor ${ALL_ENGINES.length}`);
     assert.equal(new Set(imports).size, imports.length, 'logo içe aktarmaları tekil değil');
-    for (const engine of DEFAULT_ENGINES) {
+    for (const engine of ALL_ENGINES) {
       assert.ok(imports.includes(`${engine.id}.svg`), `engine-logos.js ${engine.id}.svg dosyasını içe aktarmıyor`);
     }
     /* The table keys are what EngineLogo looks up, so a typo here silently drops back to a letter tile. */
@@ -218,10 +359,10 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       .split('\n')
       .map((line) => line.trim().replace(/:.*$/, '').replace(/,$/, '').replace(/'/g, ''))
       .filter((line) => /^[a-z0-9][a-z0-9-]*$/.test(line));
-    assert.deepEqual(keys.slice().sort(), DEFAULT_ENGINES.map((engine) => engine.id).sort(), 'logo tablosu ile motor listesi aynı değil');
+    assert.deepEqual(keys.slice().sort(), ALL_ENGINES.map((engine) => engine.id).sort(), 'logo tablosu ile motor listesi aynı değil');
 
     const tiles = new Map();
-    for (const engine of DEFAULT_ENGINES) {
+    for (const engine of ALL_ENGINES) {
       const file = path.join(dir, `${engine.id}.svg`);
       assert.ok(fs.existsSync(file), packaged
         ? `paketlenmiş arayüzde assets/${engine.id}.svg yok`
@@ -5993,6 +6134,73 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       assert.equal(result.chipChips, result.stripChips, 'üst çip şeritinde harfli plaka kalmış');
       assert.ok(result.min >= 14, `karo çok küçük çizildi: ${result.min}px`);
       assert.equal(result.altless, 0, 'logoda erişilebilir etiket yok');
+    });
+
+    /*
+     * 1.4.5: +18 sözünün arayüz karşılığı. Kapalıyken şeritte tek bir kapılı çip bile olmamalı,
+     * genel `settings:set` kanalı kapıyı açmamalı, onaysız istek ana süreçte reddedilmeli; düğme
+     * ancak onay kutusu işaretlenince çalışmalı ve işaretlemeden sonra 19 satır gerçekten gelmeli.
+     * Kapı yine aynı bildirim satırından tek tıkla kapanmalı.
+     */
+    await check('adult gate: the +18 button reveals 19 engines and the notice hides them', async () => {
+      const base = DEFAULT_ENGINES.length;
+      const result = await probe(`(async () => {
+        const wait = async (fn, ms = 9000) => { const d = Date.now() + ms; while (Date.now() < d) { if (fn()) return true; await new Promise((r) => setTimeout(r, 80)); } return false; };
+        const chips = () => document.querySelectorAll('[data-engine-strip] > button').length;
+        const gatedChip = () => document.querySelector('[data-engine-strip] img[data-engine-logo="pornhub"]');
+        const tags = () => document.querySelectorAll('[data-adult-tag]').length;
+        const toggle = () => document.querySelector('[data-adult-toggle]');
+        location.hash = '#/search';
+        if (!await wait(() => toggle() && chips() > 5, 9000)) return { ok: false, step: 'mount' };
+        const locked = { chips: chips(), gated: Boolean(gatedChip()), on: toggle().dataset.adultOn, notice: Boolean(document.querySelector('[data-adult-notice]')), tags: tags() };
+        /* 1) genel ayar kanalı kapıyı taşıyamaz 2) onaysız istek reddedilir — ikisi de ana süreçte. */
+        await window.novus.settings.set({ adultEngines: true });
+        const snapshot = await window.novus.data.get();
+        const smuggled = { unlocked: Boolean(snapshot.adult?.unlocked), engines: snapshot.engines?.length ?? -1, chips: chips() };
+        const refused = await window.novus.engines.setAdult(true);
+        /* Üçüncü sınır: düğmenin kendisi. Onay kutusu işaretlenmeden buton basılabilir değil. */
+        toggle().click();
+        if (!await wait(() => document.querySelector('[data-adult-gate]'), 6000)) return { ok: false, step: 'dialog' };
+        const confirmBtn = document.querySelector('[data-adult-confirm]');
+        const beforeAck = { disabled: Boolean(confirmBtn?.disabled) };
+        document.querySelector('[data-adult-ack]').click();
+        if (!await wait(() => document.querySelector('[data-adult-confirm]') && !document.querySelector('[data-adult-confirm]').disabled, 6000)) return { ok: false, step: 'ack' };
+        document.querySelector('[data-adult-confirm]').click();
+        if (!await wait(() => chips() === ${base} + 19 && document.querySelector('[data-adult-notice]'), 9000)) return { ok: false, step: 'reveal', chips: chips(), notice: Boolean(document.querySelector('[data-adult-notice]')) };
+        const opened = { chips: chips(), gated: Boolean(gatedChip()), on: toggle().dataset.adultOn, tags: tags(), notice: document.querySelector('[data-adult-notice]').textContent, title: gatedChip()?.closest('button')?.title ?? '' };
+        /* Satır geldi mi gerçekten kullanılabilir: çipe basmak onu seçili yapmalı. */
+        gatedChip().closest('button').click();
+        if (!await wait(() => gatedChip().closest('button').getAttribute('aria-pressed') === 'true' || /border-primary/.test(gatedChip().closest('button').className), 6000)) return { ok: false, step: 'select' };
+        /* Geri kapatma: bildirim satırındaki tek düğme, onay istemeden kapanır. */
+        document.querySelector('[data-adult-notice] button').click();
+        if (!await wait(() => chips() === ${base} && !document.querySelector('[data-adult-notice]'), 9000)) return { ok: false, step: 'hide', chips: chips() };
+        const after = { chips: chips(), gated: Boolean(gatedChip()), tags: tags(), on: toggle().dataset.adultOn };
+        location.hash = '#/hub';
+        await new Promise((r) => setTimeout(r, 350));
+        return { ok: true, refused: typeof refused?.error === 'string', locked, smuggled, beforeAck, opened, after };
+      })()`);
+      assert.ok(result?.ok, `+18 arayüzü başarısız: ${JSON.stringify(result)}`);
+      assert.equal(result.locked.chips, base, 'kapalıyken şerit +18 satırlarını gösteriyor');
+      assert.equal(result.locked.gated, false, 'kapalıyken +18 çipi çizildi');
+      assert.equal(result.locked.on, '0', 'düğme kapalıyken açık görünüyor');
+      assert.equal(result.locked.notice, false, 'kapalıyken bildirim satırı var');
+      assert.equal(result.locked.tags, 0, 'kapalıyken +18 rozeti çizildi');
+      assert.equal(result.smuggled.unlocked, false, 'settings:set kapıyı açtı');
+      assert.equal(result.smuggled.engines, base, 'settings:set sızıntı yaptı');
+      assert.equal(result.smuggled.chips, base, 'ayar yaması şeridi açtı');
+      assert.equal(result.refused, true, 'onaysız istek reddedilmedi');
+      assert.equal(result.beforeAck.disabled, true, 'onay işaretlenmeden düğme basılabilir');
+      assert.equal(result.opened.chips, base + 19, '+18 butonuna basınca motorlar gelmedi');
+      assert.equal(result.opened.gated, true, 'açıldıktan sonra marka çipi yok');
+      assert.equal(result.opened.on, '1', 'düğme açık durum geçmedi');
+      assert.equal(result.opened.tags, 19, 'motor satırları +18 rozeti taşımıyor');
+      assert.match(result.opened.title, /pornhub\.com/, 'çip adresi markasını taşımıyor');
+      assert.ok(/19/.test(result.opened.notice), 'bildirim satırı sayıyı söylemiyor');
+      assert.equal(result.after.chips, base, 'geri gizleme şeridi toplamadı');
+      assert.equal(result.after.gated, false, 'geri gizleme sonrası +18 çipi kaldı');
+      assert.equal(result.after.tags, 0, 'geri gizleme sonrası rozet kaldı');
+      assert.equal(result.after.on, '0', 'düğme kapalı duruma geçmedi');
+      assert.equal(store.get().settings[ADULT_SETTING], false, 'kapı açık kaldı');
     });
 
     /* 0.6.0: GPU driver card, scheduled-clean card (sandbox run) and game profiles CRUD. */

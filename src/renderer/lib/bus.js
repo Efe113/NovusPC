@@ -27,6 +27,8 @@ export const EVENTS = {
   history: 'novus:history',
   /* Not paneli (1.4.0): palet komutu ve sekme menüsü tarayıcı sayfasında aynı paneli açar. */
   notes: 'novus:notes',
+  /* +18 kapısı (1.4.5): üç yüzeydeki düğme de tek onay diyalogunu (`AdultGate`) çağırır. */
+  adultAsk: 'novus:adult-ask',
 };
 
 /*

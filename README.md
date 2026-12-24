@@ -1,7 +1,8 @@
 # Novus
 
 Windows için kişisel bilgisayar kontrol merkezi: kayıtlı bağlantılar, gerçek tarayıcı
-seçimi, 30 motorlu **derin arama**, **motor ekle / düzenle / kaldır**, gömülü sekmeler +
+seçimi, 30'u doğrudan + 19'u **yaş onayıyla** açılan motorlarla **derin arama**, **motor ekle / düzenle / kaldır**,
+gömülü sekmeler +
 **tam ekran gezinme**, performans teşhisi, **onaylı çöp temizliği** (tek onayla **yönetici adımı** dahil),
 **başlangıç yöneticisi**, **süreç / oyun güçlendirme**, **uygulama ve oyun başlatıcı** +
 **oyun kütüphanesi**, **disk alanı haritası**, **donanım sağlığı**, **ağ teşhisi**,
@@ -13,7 +14,7 @@ seçimi, 30 motorlu **derin arama**, **motor ekle / düzenle / kaldır**, gömü
 geri açma** (`Ctrl Shift T`), **ayar araması** + **F1 kısayol penceresi**, **kurulu uygulamalar**,
 **bağlantı noktaları**, **Defender hızlı tarama**, **sekme sansürü** (adres yerine uyarı kartı),
 **günlük site süre limiti**, **sansür PIN'i**, **gizli sekmeler** (`Ctrl Shift P`), **sekme
-notları** ve **tek JSON tarayıcı paketi**,
+notları** ve **tek JSON tarayıcı paketi**, **+18 arama motoru kapısı** (onayla açılır, tek tıkla gizlenir),
 **onarım öncesi geri yükleme noktası**, **zamanlanmış güvenlik taraması + haftalık disk anlık
 görüntüsü**, **hazır tasarım profilleri**, **Türkçe/İngilizce arayüz**, **Novus içinden
 güncelleme + kapanışta kurulum**, **açık sekmeleri bir sonraki açılışa taşıma**,
@@ -38,14 +39,14 @@ Geliştirme döngüsü:
 ```powershell
 npm run watch:renderer   # vite build --watch             → npm start ayrı pencerede
 npm run dev:live         # vite dev server + electron (--server=http://localhost:5199)
-npm run selftest         # başsız doğrulama (136 kontrol)
+npm run selftest         # başsız doğrulama (141 kontrol)
 npm run shot             # sayfaların + 5 sekme yapısının ekran görüntüsünü shots/'e yaz
 npm run shot tabs        # yalnızca browser-pills/chrome/compact/vertical/switcher.png
 npm run shot omni list   # öneri paneli ve liste görünümü varyantları
 npm run icon             # assets/novus-logo.svg → build/icon.png + icon.ico
 npm run check:icons      # ikon paketinin tam 500 anahtar olduğunu doğrula
 npm run check:i18n       # tr/en anahtar setlerinin ve yer tutucularının eşitliğini doğrula
-npm run logos:engines    # assets/engines/*.svg: 30 resmî arama motoru karosu (ağa çıkmaz)
+npm run logos:engines    # assets/engines/*.svg: 49 arama motoru karosu (ağa çıkmaz)
 ```
 
 Dağıtım (1.0.0): her satır arayüzü önce derler, paketi üretir ve **açıp denetlemeden** geçmez
@@ -90,7 +91,10 @@ kapanan sekmeyi geri açma** eklendi — ayrıntısı `## 1.3.0: geçmiş, çal�
 sekmeler ve yeni araçlar` altında. 1.4.0'da ise sekmenin adresini perde arkasına alan
 **sansür sistemi** (`Ctrl Shift X`), **gizli sekmeler** (`Ctrl Shift P`), **sekme notları** ve
 **tek JSON tarayıcı paketi** geldi — ayrıntısı `## 1.4.0: sekme sansürü, günlük süre, gizli
-sekmeler, notlar ve tek JSON paket` altında.
+sekmeler, notlar ve tek JSON paket` altında. 1.4.5 ise **+18 arama motoru kapısını** getirdi:
+19 yetişkin motor katalogda hazır durur, kapalıyken hiçbir yüzeyden görünmez, araç çubuğundaki
+**+18** düğmesi yaş bilgisini onaylattıktan sonra listeye gelir ve tek tıkla geri gizlenir —
+ayrıntısı `## 1.4.5: +18 motorlar, yaş onayı ve tek tıkla gizleme` altında.
 
 > **Girişler kalıcı mı?** Evet. Gömülü sayfalar `partition` olmadan yaratıldığı için
 > Electron'un **varsayılan kalıcı oturumunu** kullanır: çerezler, yerel depolama ve giriş
@@ -243,7 +247,9 @@ başlatılmadan önce düşürülür.
 
 ## Derin arama (0.5.0)
 
-Arama laboratuvarı (`Çoklu Arama`) tek sorguyu 30 motorluk katalogdan seçilenlerde açar;
+Arama laboratuvarı (`Çoklu Arama`) tek sorguyu katalogdaki seçili motorlarda açar; katalog 30
+gerçek motordan, 1.4.5 ile gelen ve **yalnızca yaş onayı verilince** listeye düşen 19
+yetişkin motordan oluşur (49 satır — ayrıntı `## 1.4.5`).
 0.5.0 bunun üzerine dört katman ekler:
 
 - **Operatör ayrıştırma** (`parseQuery`, `src/main/engines.js`): `site:`, `filetype:` /
@@ -318,7 +324,8 @@ PowerShell/COM geçişiyle çözer (`.lnk` hedefi + argüman, `.url` adresi) ve 
 
 ## Motor yönetimi (0.6.0)
 
-Ayarlar → **Arama motorları** kartı 30 motorluk kataloğu düzenlenebilir kılar:
+Ayarlar → **Arama motorları** kartı kataloğu (30 gerçek + 1.4.5'te gelen 19 kapılı satır)
+düzenlenebilir kılar:
 
 - **Ekle**: `Motor ekle` diyaloğu kimlik, görünen ad, şablon (`{q}` imleci ya da otomatik
   `?q=` eki), kısayol, kategori ve renk alır; yazarken örnek sorguyla **hedef URL önizlemesi**
@@ -329,7 +336,11 @@ Ayarlar → **Arama motorları** kartı 30 motorluk kataloğu düzenlenebilir k�
 - **Aç / kapat**: satırdaki anahtar motorun **varsayılan açık** durumunu (`enabled`)
   kalıcı olarak değiştirir; "kapalı" rozeti Pasif motorları işaretler.
 - **Kaldır + geri al**: satır silinince toast'taki **Geri al** motoru aynı alanlarıyla geri
-  yükler. **Varsayılan** düğmesi onay diyaloğu ardından 30 yerleşik motoru geri getirir.
+  yükler. **Varsayılan** düğmesi onay diyaloğu ardından kataloğun 49 satırını geri getirir;
+  +18 kapısı kapalıysa dönen liste yine 30 satırdır (satırlar depoda durur, ekran görmez).
+- **+18 satırları** (1.4.5): kapı kapalıyken tabloda hiç belirmez, açıkken her yetişkin satırında
+  kırmızı **+18** rozeti durur ve kategori filtresinde `yetişkin` seçeneği görünür. Kartın
+  başlığındaki **+18** düğmesi de aynı kapıdan geçer (aşağıya bkz. `## 1.4.5`).
 - **Doğrulama `src/main/engines.js → validateEngine`**: kimlik 2–24 karakter (küçük harf,
   rakam, tire), şablon yalnızca `http(s)://`, ad 1–40 karakter, kısayol 1–12 karakter;
   kimlikler ve `!kısayol`lar **tek isim alanını paylaşır**, çakışmalar reddedilir.
@@ -1144,6 +1155,80 @@ kalan dilim çizilmez, "Diğer" kutusuna katılır.
   ayarlar araması artık **15 kartı** süzer.
 - **F1 penceresi** yirmi bir satıra çıktı (yeni: `Ctrl Shift P`, `Ctrl Shift X`).
 
+## 1.4.5: +18 motorlar, yaş onayı ve tek tıkla gizleme
+
+- **Katalog** (`src/main/engines.js → ADULT_ENGINES`): 19 yetişkin arama motoru — Pornhub (`!hub`),
+  XVideos (`!xv`), xHamster (`!xh`), XNXX (`!xx`), RedTube (`!rt`), Eporner (`!ep`), SunPorno (`!sun`),
+  HDZog (`!hz`), Xozilla (`!xz`), HClips (`!hc`), Upornia (`!up`), Porn.com (`!pc`), TheGay (`!tg`),
+  TNAFlix (`!tnf`), SxyPrn (`!sxy`), Chaturbate (`!cb`), E-Hentai (`!eh`), Gelbooru (`!gb`),
+  JAV Database (`!jav`).
+  Her satır `adult: true`, `category: 'yetişkin'`, tek tip `https` şablonu (`{q}`) taşır ve
+  **hiçbirinin `enabled` değeri `false`**: kapıyı açmak hiçbir sekmeyi kendiliğinden açmaz,
+  çoklu aramaya da hiçbir satırı seçili olarak sokmaz. `ALL_ENGINES = DEFAULT_ENGINES + ADULT_ENGINES`
+  (30 + 19 = 49); kimlik ve `!kısayol` alanı yerleşiklerle çakışmaz (selftest bunu dener).
+- **Boşluk çevirisi: `space` alanı** (SxyPrn ile geldi): sitenin arama adresi sorguyu **yolun
+  içine** koyar (`https://www.sxyprn.com/<anahtar>.html`) ve yol içinde `%20` gören WAF'si
+  "Access Denied" dönüyor (tarayıcıdan ölçüm, 24.12.2026). Sitenin kendi arama kutusu da
+  `latex dress` → `/latex-dress.html` üretiyor. Bu yüzden `buildUrl`, `encodeURIComponent`'in
+  ürettiği `%20` baytını **yalnızca** `space: '-'` ya da `space: '+'` yazılmışsa onunla değiştirir;
+  `validateEngine` de yalnızca bu iki değeri beyaz listeye alır — yani `space` bir **biçim
+  anahtarıdır, ayrıcalık değildir** (kullanıcının eklediği motor `adult` alamaz ama zararsız bir
+  tire/artı alabilir). Diğer 48 motor `undefined` ile eskisi gibi `%20` kullanmaya devam eder.
+- **Ad doğrulaması (uydurulmadı)**: istekte geçen **sxyporn** da canlı denendi; `sxyporn.com` bugün
+  `ww38.sxyporn.com` üstüne park eden, "RELATED SEARCHES / Sponsored" satırları çizen bir reklam
+  sayfası — arama motoru değil, eklenecek bir şablonu yok. Markanın canlı adresi `sxyprn.com`
+  (sayfa başlığı "SexyPorn - Free Porn Site"); alanın kendi betiği de `sxyprn.(com|net)` kalıbıyla
+  aynı iki adresi söylüyor. Katalogdaki satır bu yüzden `sxyprn` id'siyle ve **canlı doğrulanmış**
+  şablonla duruyor; park edilmiş domain hiçbir yere yazılmadı.
+- **Renk kaynağı dürüstlüğü**: 19 satırın 6’sının plakası sitenin kendi `<meta>` beyanından
+  ölçüldü (`#000000` XVideos, `#000063` XNXX, `#AE0000` Eporner, `#DA532C` Upornia, `#212733` TheGay,
+  `#9F00A7` JAV Database). Kalan 13 satır uydurma bir marka rengi almaz; Novus’un kendi +18
+  plakası `ADULT_PLATE = #7A1F2B` kullanılır (SxyPrn da tarayıcıda ölçüldü: ne `theme-color` ne
+  `msapplication-TileColor` beyan ediyor). `simple-icons` paketi (çevrimdışı) bu 19 markanın
+  hiçbirinin vektörünü taşımadığı için hepsi harf plakası olarak çizildi.
+- **Kapı** (`src/main/adult.js`): tercih `settings.adultEngines` adıyla `novus-data.json`’da durur ve
+  **varsayılanı `false`**. Kural bilinçli olarak tek yönlü sıkı: açmak *yalnızca* `confirm === true`
+  ile olur (arayüz onay kutusu işaretlenmeden düğme zaten basılamaz; istek doğrudan gönderilse de
+  ana süreç reddeder), kapatmak her zaman serbesttir. Modülün `guard()` yanıtı, kapalıyken bir
+  +18 satırının `upsert`/`remove` ile düzenlenememesinin de tek kaynağıdır.
+- **Sızıntıyı arayüz değil veri engeller** — süzme tek yerde (`visibleEngines`) yapılır ve yedi
+  sınırın hepsinde koşulur: `data:get` yığını (`engines` + `adult` durumu), `search:run`,
+  `search:preview`, `engines:reset` / `engines:upsert` / `engines:remove` dönüşleri,
+  `opener.searchEverywhere` havuzu ve `opener.runQuery` havuzu (`!bang` eşleşmesi dâhil). Üstüne
+  `settings:set` genel yaması `adultEngines` alanını **yazmadan önce** düşürür; yani bayrağı
+  taşıyan tek meşru yol, onay isteyen `engines:adult` işlemecidir.
+- **+18 düğmesi** (`src/renderer/components/shell/AdultControl.jsx`): kapalıyken kalkan simgesiyle
+  “{count} motor, onay ister”, açıkken göz-simgesiyle “tek tıkla geri gizle”. Üç yüzeyde durur —
+  araç çubuğu, Arama sayfasının kart başlığı, Ayarlar → Arama motorları kartı — ve komut
+  paletinde tek satır olarak görünür: kapalıyken **+18 motorları aç**, açıkken **+18 motorları gizle**.
+- **Onay perdesi**: başlık, dört uyarı maddesi (içerik Novus dışında, filtrelenmez; seçim
+  tüm motorlara dağılır; tercih yalnızca bu cihaz için geçerli; kurumsal/ortak bilgisayarlarda
+  erişim engelli olabilir), üç güvence satırı ve **onay kutusu**. Kutu işaretlenmeden “18
+  yaşından büyüğüm, aç” düğmesi `disabled` kalır. Basınca 19 satır listeye düşer, her
+  satırda kırmızı **+18** rozeti belirir ve kalıcı bir bilgi şeridi (`[data-adult-notice]`)
+  “şu an açık” der; şeritteki **Gizle** tek tıkla kapıyı kapatır.
+- **Tek diyalog mimarisi**: Üç yüzeyin her birine kendi `Dialog`’unu koydurmak Radix’in
+  portalı yüzünden aynı anda üç perdenin açılması demekti. Bu yüzden düğme yalnızca
+  `EVENTS.adultAsk` yayınlar, perdeyi taşıyan `<AdultGate />` tek kez `App.jsx`’e asılır
+  (1.4.0’daki `addLink` / not paneli düzeniyle aynı bus deseni).
+- **Karolar**: `scripts/engine-logos.cjs` artık `ALL_ENGINES` üzerinden koşar →
+  `npm run logos:engines` **49 karo** üretir (24 resmî vektör, 1 el yapımı, 24 harf plakası);
+  19 yeni dosya `assets/engines/`’e girer ve `engine-logos.js`’taki tabloya eklendi.
+- **Sözlük**: `adult.*` (20) + `palette.action.adult*` (4) = 24 anahtar, tr/en paralel; toplam
+  **2036 anahtar** ve `npm run check:i18n` PASS. Arayüzde tek bir sabit metin yok (selftest
+  bunu tarıyor; düşüş listesindeki kategori adları bu yüzden ana süreçten gelir).
+- **Eski veriyle çarpışma**: `reconcileEngines` hem tohumlamada hem yedekten alma sırasında
+  +18 satırlarını ve `adult` bayrağını geri koyar — 30 satırlık eski bir yedek kataloğu
+  düşürmez, elle silinmiş bir bayrak kapıyı kapatmaz. `validateEngine` bayrağı **yalnızca**
+  kayıtlı satırdan taşır: yeni bir motor `adult: true` gönderse bile alamaz, +18 id’sini
+  taklit eden bir satır da kapalı kapı arkasında görünmez.
+- **Selftest** 136 → **141** çıktı: dört birim kontrolü (katalog 19 satır/çakışma yok + `space`
+  `1`/`'yes'`/`{}`/`'TRUE'` gibi kaçak değerleri de rededer, kapı yalnızca harfi harfine onayla
+  açılır, bayrak ve `space` düzenleme/yedekleme/doğulamada dayanıklı) ve bir canlı arayüz yürüyüşü:
+  kilitli durum → `settings:set` kaçak girişimi → onaysız `engines:adult` reddi → düğmeye gerçek
+  tık → `[data-adult-gate]` → basılamaz düğme → onay kutusu → 30 çipten 49 çipe → 19 rozet →
+  çipi seçme → şeritten tek tıkla 30’a dönüş → tercihin depoda `false` kaldığı.
+
 ## Komut paleti (Ctrl K)
 
 Tek kutudan dört iş yapılır; palet ekranın ortasında, arka plan karartmalı ve
@@ -1253,6 +1338,8 @@ src/main/
   opener.js     tarayıcıya URL teslimi, çok motorlu/çok tarayıcılı arama
   links.js      bağlantı kütüphanesi CRUD
   engines.js    harici arama motorları + doğrulama + operatör ayrıştırma + derin arama planı
+                + 1.4.5: ADULT_ENGINES (19 satır), ALL_ENGINES, tek süzgeç `visibleEngines`
+                ve `reconcileEngines`
   tabs.js       WebContentsView sekme yönetimi (sıralama + ayrı pencereye ayırma + 1.0.0 oturum
                 + 1.3.0: uyuyan sekmeler, çalışma alanı uygulama, kapanan sekme yığını
                 + 1.4.0: sansürlü/gizli sekme yürütmesi, adres sızdırmayan anlık görüntü)
@@ -1277,6 +1364,8 @@ src/main/
   notes.js      sekme notları: 200 satır × 2000 karakter, etki alanı eşleşmesi, arama (1.4.0)
   datapack.js   tek JSON tarayıcı paketi: çalışma alanları + sansür + notlar, birleştirmeli
                 içe aktarma, ayar/geçmiş/PIN taşımaz (1.4.0)
+  adult.js      +18 kapısı: yalnızca harfi harfine onayla açılır, kapatmak serbest; yedi
+                sınırın hepsinde aynı süzgeci koşar (1.4.5)
   downloads.js  will-download kancası, hız/ilerleme, duraklat/sürdür/iptal + 40 kayıt (1.2.0)
                 + 1.3.0: `isTabBusy` ile uyuyan sekme denetimi
   gpu.js        grafik adaptörü + sürücü sürümü/durumu algılama + çevrimiçi denetim
@@ -1294,24 +1383,25 @@ src/main/
   store.js      %APPDATA%\Novus\novus-data.json (atomik yazım, eski veriyi taşır; 1.0.0'da
                 `session` ve `pendingInstall` alanları da burada yaşar)
   ipc.js        tüm IPC uçları
-  selftest.js   136 doğrulama (main + canlı arayüz probe'ları; `--launch` ile +2)
+  selftest.js   141 doğrulama (main + canlı arayüz probe'ları; `--launch` ile +2)
   win/registry.js  `reg export` tabanlı, UTF-16 güvenli registry okuyucu (REG_EXPAND_SZ dahil)
   win/clean-elevated.ps1  yönetici adımı yardımcısı (id → yol tablosu, UAC, sonuç/ilerleme)
-src/shared/         locales/tr.json + locales/en.json (2013 anahtar; ana süreç ve arayüz aynı
+src/shared/         locales/tr.json + locales/en.json (2036 anahtar; ana süreç ve arayüz aynı
                     dosyayı okur) · design-tokens.json (80 token, sekiz grup) ·
                     adblock-rules.txt (173 hazır kural) · repair-catalog.json (28 onarım, iki dilli)
                     · security-signatures.json (uygulamayla gelen imza seti)
 src/preload/    contextBridge → window.novus
 src/renderer/   React arayüzü (App.jsx, main.jsx)
-  components/   shell/ (Sidebar, TopBar, CommandPalette, AppShell, ShortcutsDialog — 1.3.0),
+  components/   shell/ (Sidebar, TopBar, CommandPalette, AppShell, ShortcutsDialog — 1.3.0,
+                AdultControl — 1.4.5: +18 çipi + tek onay perdesi + bilgi şeridi + rozet),
                 browser/ (TabStrip: 5 sekme yapısı + LayoutPreview + sürükle-bırak + sağ tık menüsü
                 + uyku çipi — 1.3.0), boost/ (JunkCleaner, StartupManager, GameBoost, ProcessList,
                 GpuDrivers, ScheduledClean, GameProfiles, NetDiag, PortsList — 1.3.0),
                 disk/ (DiskMap: treemap · halka · çubuk; Analyses, SystemCards, HealthCard),
                 repair/ (RepairCatalog, SecurityScan, InstalledApps — 1.3.0),
-                AppLauncher, GamesLibrary, ui/, hub/, icons/ (+ engine-logos.js: 30 resmî marka
-                dosyasını içe aktarır), UpdateCard (güncelleme kartı) + LanguageGate (ilk açılış
-                sorusu) — 0.9.0
+                AppLauncher, GamesLibrary, ui/, hub/, icons/ (+ engine-logos.js: 49 marka
+                karosunu içe aktarır — 1.4.5'te 19 +18 plakası eklendi), UpdateCard (güncelleme
+                kartı) + LanguageGate (ilk açılış sorusu) — 0.9.0
   lib/          store, router (hash), omni, actions, api, nav, format, bus, cn, treemap, fuzzy,
                 overlay (açık popup sayacı), fullscreen (0.7.0 tam ekran durumu), markdown (1.2.0:
                 güvenli sürüm notu çizici), i18n (0.9.0: useT / tNow / setLang, sözlük aboneliği),
@@ -1326,8 +1416,9 @@ src/renderer/   React arayüzü (App.jsx, main.jsx)
 scripts/        shots.cjs, make-icon.cjs, check-icons.cjs, check-i18n.cjs, check-dist.cjs,
                 engine-logos.cjs (1.1.0: marka karolarını üretir, ağa çıkmaz),
                 probe-stream.js, inspect-browsers.js
-assets/         novus-logo.svg · brand/ (Novus Stream işareti) · engines/ (1.1.0: 30 resmî marka
-                karosu — bundle'a gömülmez, `app://` üzerinden dosyanın kendisi servis edilir)
+assets/         novus-logo.svg · brand/ (Novus Stream işareti) · engines/ (1.1.0'da 30, 1.4.5 ile
+                49 marka karosu — bundle'a gömülmez, `app://` üzerinden dosyanın kendisi
+                servis edilir)
 build/          icon.png / icon-<size>.png / icon.ico (electron-builder için hazır)
 dist/renderer/  vite çıktısı (index.html + assets/novus.js + novus.css) — üretilir, commit'lenmez
 release/        electron-builder çıktısı (Setup/Portable .exe + latest.yml + win-unpacked)
@@ -1349,7 +1440,7 @@ eski `%APPDATA%\PCperform\pcperform-data.json` varsa bağlantılar/motorlar/ayar
 ## Doğrulama
 
 ```powershell
-npm run selftest    # === 136/136 passed ===
+npm run selftest    # === 141/141 passed ===
 npm run shot        # shots/{hub,browser,search,stream,boost,disk,launcher,icons,settings,palette}.png
                     # + browser-{pills,chrome,compact,vertical,switcher}.png
 npm run shot dropdown  # sekme yapısı menüsü: gömülü sayfa açıkken menüyü yutuyor mu
@@ -1372,6 +1463,7 @@ npm run shot downloads  # 1.2.0: indirme paneli (tarayıcı sayfası; geçmiş s
 npm run shot shortcuts setsearch  # 1.3.0: F1 kısayol penceresi, Ayarlar araması (1/15 süzgeci)
 npm run shot installed ports      # 1.3.0: kurulu uygulamalar kartı + bağlantı noktaları (canlı tarama)
 npm run shot censor censormenu private notes censorcard  # 1.4.0: uyarı kartı, sekme menüsü, gizli şerit, not paneli, Ayarlar sansür kartı
+npm run shot adultgate adult  # 1.4.5: +18 onay perdesi (düğmeye basılır, onay işaretlenmez) ve açılmış liste + bilgi şeridi
 ```
 
 **Çizilen sayfa denetlenir** (1.1.0): `--page=` değeri `src/main/index.js → SHOT_PAGES` listesinde
@@ -1380,7 +1472,8 @@ doğru diye belgeleyen bir tuzak. Onar sayfası eklendiğinde tam olarak bu oldu
 alınmadan önce çizilen rota (`[data-page]`) istenenle karşılaştırılır; tutmazsa dosya hiç
 yazılmaz ve `shots.cjs` koşuyu FAILED sayar.
 
-Selftest mağazayı, URL çözümlemeyi, 30 motorluk kataloğu, operatör ayrıştırma + zaman
+Selftest mağazayı, URL çözümlemeyi, 30 + 19 motorluk kataloğu (+18 kapısının yedi sınırını da),
+operatör ayrıştırma + zaman
 penceresi + derin arama planını, motor argv'lerini, tarayıcı keşfini, Novus Stream
 kaydını ve sürüm karşılaştırmayı, derlenmiş bundle'ı, `app://` üzerinden React kabuğunun
 ayağa kalktığını, 10 rotanın gerçekten render olduğunu ve sekme yaşam döngüsünü kontrol eder.
@@ -1585,7 +1678,12 @@ etki alanı kuralları, `Ctrl Shift X`), **günlük site süre limitini** (on be
 dolunca perde iner), **sansür PIN'ini** (yalnızca kaldırma kapısı, kilit bellekte çözülür),
 **gizli sekmeleri** (`Ctrl Shift P`; geçmişe, kapanan sekme yığına ve oturuma yazmaz), **sekme
 notlarını** (etki alanı rozeti, panelden arama/düzenleme/silme) ve **tek JSON tarayıcı paketini**
-(çalışma alanları + sansür listesi + notlar; ayar, geçmiş ve PIN asla taşınmaz) getirdi.
+(çalışma alanları + sansür listesi + notlar; ayar, geçmiş ve PIN asla taşınmaz) getirdi. 1.4.5
+**+18 arama motoru kapısını** (kataloga eklenen 19 yetişkin motor; kapalıyken yedi sınırın
+hiçbirinden geçmez, araç çubuğu/arama/Ayarlar/paletteki **+18** düğmesi dört uyarılı + onay
+kutulu perdeden sonra açılır, tek tıkla geri gizlenir), **kalıcı bilgi şeridi ile satır
+rozetlerini** ve **19 marka karosunu** (karo sayısı 49'a, doğrulama sayısı 141'e, sözlük 2036
+anahtara çıktı) getirdi.
 
 Sırada (Başlatıcı'daki yol haritası kartı 1.1.0 ile yalnız imza maddesini gösteriyor; kalanlar depo
 tarafı plan):
@@ -1593,8 +1691,8 @@ tarafı plan):
 1. **Kod imzalama sertifikası**: zaman damgası ayarı hazır; `CSC_LINK` bağlanınca çıkan
    paketler imzalı olur.
 2. **Paketi yeniden almak**: `build.files` tüm `src/**/*`'i aldığı için 1.4.0 ile gelen
-   modüller (`censor`, `notes`, `datapack` dahil) asar'a girer;
-   `npm run dist` koşulduktan sonra `release/win-unpacked/Novus.exe --selftest` ile 136
+   modüller (`censor`, `notes`, `datapack`) ve 1.4.5'in `adult` kapısı asar'a girer;
+   `npm run dist` koşulduktan sonra `release/win-unpacked/Novus.exe --selftest` ile 141
    doğrulamanın paketlenmiş hali de yeniden denetlenmelidir.
 3. **Reklam listelerini otomatik tazeleme**: hazır kural seti uygulamayla gelir; 1.3.0 kullanıcının
    kendi indirdiği EasyList yedeğini diskten yenilemesi için **Yenile** düğmesini getirdi, ama
