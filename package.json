@@ -1,7 +1,7 @@
 {
   "name": "novus",
   "productName": "Novus",
-  "version": "1.4.5",
+  "version": "1.5.0",
   "description": "Novus: Windows kontrol merkezi - link hub, tarayici secimi, coklu arama, performans ve Novus Stream entegrasyonu",
   "main": "src/main/index.js",
   "author": "Novus",

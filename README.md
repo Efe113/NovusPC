@@ -1,7 +1,7 @@
 # Novus
 
 Windows için kişisel bilgisayar kontrol merkezi: kayıtlı bağlantılar, gerçek tarayıcı
-seçimi, 30'u doğrudan + 19'u **yaş onayıyla** açılan motorlarla **derin arama**, **motor ekle / düzenle / kaldır**,
+seçimi, 30'u doğrudan + 54'ü **yaş onayıyla** açılan motorlarla **derin arama**, **motor ekle / düzenle / kaldır**,
 gömülü sekmeler +
 **tam ekran gezinme**, performans teşhisi, **onaylı çöp temizliği** (tek onayla **yönetici adımı** dahil),
 **başlangıç yöneticisi**, **süreç / oyun güçlendirme**, **uygulama ve oyun başlatıcı** +
@@ -46,7 +46,7 @@ npm run shot omni list   # öneri paneli ve liste görünümü varyantları
 npm run icon             # assets/novus-logo.svg → build/icon.png + icon.ico
 npm run check:icons      # ikon paketinin tam 500 anahtar olduğunu doğrula
 npm run check:i18n       # tr/en anahtar setlerinin ve yer tutucularının eşitliğini doğrula
-npm run logos:engines    # assets/engines/*.svg: 49 arama motoru karosu (ağa çıkmaz)
+npm run logos:engines    # assets/engines/*.svg: 84 arama motoru karosu (ağa çıkmaz)
 ```
 
 Dağıtım (1.0.0): her satır arayüzü önce derler, paketi üretir ve **açıp denetlemeden** geçmez
@@ -94,7 +94,9 @@ sekmeler ve yeni araçlar` altında. 1.4.0'da ise sekmenin adresini perde arkas�
 sekmeler, notlar ve tek JSON paket` altında. 1.4.5 ise **+18 arama motoru kapısını** getirdi:
 19 yetişkin motor katalogda hazır durur, kapalıyken hiçbir yüzeyden görünmez, araç çubuğundaki
 **+18** düğmesi yaş bilgisini onaylattıktan sonra listeye gelir ve tek tıkla geri gizlenir —
-ayrıntısı `## 1.4.5: +18 motorlar, yaş onayı ve tek tıkla gizleme` altında.
+ayrıntısı `## 1.4.5: +18 motorlar, yaş onayı ve tek tıkla gizleme` altında. 1.5.0 aynı kapının
+arkasındaki kataloğu **theporndude.com'un iki kategorisinden** 35 satırla büyüttü (54 yetişkin
+motor, 84 karo) — ayrıntısı `## 1.5.0: theporndude'dan 35 yeni +18 motor` altında.
 
 > **Girişler kalıcı mı?** Evet. Gömülü sayfalar `partition` olmadan yaratıldığı için
 > Electron'un **varsayılan kalıcı oturumunu** kullanır: çerezler, yerel depolama ve giriş
@@ -248,8 +250,8 @@ başlatılmadan önce düşürülür.
 ## Derin arama (0.5.0)
 
 Arama laboratuvarı (`Çoklu Arama`) tek sorguyu katalogdaki seçili motorlarda açar; katalog 30
-gerçek motordan, 1.4.5 ile gelen ve **yalnızca yaş onayı verilince** listeye düşen 19
-yetişkin motordan oluşur (49 satır — ayrıntı `## 1.4.5`).
+gerçek motordan, 1.4.5 ile gelen ve **yalnızca yaş onayı verilince** listeye düşen 54
+yetişkin motordan oluşur (84 satır — ayrıntı `## 1.4.5` ve `## 1.5.0`).
 0.5.0 bunun üzerine dört katman ekler:
 
 - **Operatör ayrıştırma** (`parseQuery`, `src/main/engines.js`): `site:`, `filetype:` /
@@ -324,7 +326,7 @@ PowerShell/COM geçişiyle çözer (`.lnk` hedefi + argüman, `.url` adresi) ve 
 
 ## Motor yönetimi (0.6.0)
 
-Ayarlar → **Arama motorları** kartı kataloğu (30 gerçek + 1.4.5'te gelen 19 kapılı satır)
+Ayarlar → **Arama motorları** kartı kataloğu (30 gerçek + 1.4.5/1.5.0'da gelen 54 kapılı satır)
 düzenlenebilir kılar:
 
 - **Ekle**: `Motor ekle` diyaloğu kimlik, görünen ad, şablon (`{q}` imleci ya da otomatik
@@ -336,7 +338,7 @@ düzenlenebilir kılar:
 - **Aç / kapat**: satırdaki anahtar motorun **varsayılan açık** durumunu (`enabled`)
   kalıcı olarak değiştirir; "kapalı" rozeti Pasif motorları işaretler.
 - **Kaldır + geri al**: satır silinince toast'taki **Geri al** motoru aynı alanlarıyla geri
-  yükler. **Varsayılan** düğmesi onay diyaloğu ardından kataloğun 49 satırını geri getirir;
+  yükler. **Varsayılan** düğmesi onay diyaloğu ardından kataloğun 84 satırını geri getirir;
   +18 kapısı kapalıysa dönen liste yine 30 satırdır (satırlar depoda durur, ekran görmez).
 - **+18 satırları** (1.4.5): kapı kapalıyken tabloda hiç belirmez, açıkken her yetişkin satırında
   kırmızı **+18** rozeti durur ve kategori filtresinde `yetişkin` seçeneği görünür. Kartın
@@ -1229,6 +1231,76 @@ kalan dilim çizilmez, "Diğer" kutusuna katılır.
   tık → `[data-adult-gate]` → basılamaz düğme → onay kutusu → 30 çipten 49 çipe → 19 rozet →
   çipi seçme → şeritten tek tıkla 30’a dönüş → tercihin depoda `false` kaldığı.
 
+## 1.5.0: theporndude'dan 35 yeni +18 motor
+
+- **Kaynak kartları**: satırlar theporndude.com'un kendi kategori sayfalarından alındı, elle
+  yazılmış bir siteden değil. Resimde gösterilen kart **"FREE PORN VIDEO SITES"** başlığındaydı ve
+  `data-slug="full-porn-movies-sites"` alan → `theporndude.com/full-porn-movies-sites` (101
+  `review-card`); ikincisi `theporndude.com/asmr-porn-sites` (33 kart). Sitenin "free premium" diye
+  ayrı bir kategorisi yok (`/free-premium-sites`, `/premium-porn-sites`, `/free-porn-sites` hepsi
+  404 döndü — ölçüm 24.12.2026); kartın başlığı ile açıklama satırı ("Watch the latest extended
+  porn trailers") bu sayfayı anlatıyor, katalog oradan kuruldu.
+- **Üç geçişli doğrulama** — hiçbir şablon tahminle yazılmadı:
+  1. **Form**: kartın `data-external-link` adresi açıldı, sayfadaki gerçek arama formunun
+     `action`/`method`/`input name` değeri okundu. Bu geçişte 112 tekil alan adı incelendi.
+  2. **Şablon**: iki ayrı tek kelimelik sorgu (`blonde`, `latina` / `whisper`, `sleep`) ile
+     HTTP 200 **ve** sorgunun `<title>` içinde geri dönmesi şarttı → film kategorisinde
+     82 alan adında **73**, ASMR'de 19 alan adında **14** şablon doğrulandı.
+  3. **Sıkı ikinci geçiş**: aynı iki terimin başlıkta yankılanması + sonucun aynı markada
+     kalması → 68 güvenli adayın **55**'i geçti, ASMR'de 12 adaydan **5** kaldı; TPD'nin kendi
+     sırasında ilk 30 seçildi (30 + 5 = 35 satır).
+- **Elenenler (canlı ölçüm, gerekçeli)**: `?email={q}` üreten formlar (PornHD3x, PornHD8k,
+  PornHD4K — arama formu değil e-posta formu), başka markaya geçenler (Bingato → hornyfap.net,
+  MyPornerLeak → tv. alt alanı), yola gömülü sabit taşıyanlar (Brazz → `/search/free-brazz-premium-2026/`),
+  `?s=` parametresini yok sayıp ana sayfayı döndürenler (PornHoarder, ParadiseHill, FUXNXX,
+  YourDailyPornVideos, PornTape, PornBusy, PornVideoBB), sonucu yalnızca JS ile çizenler
+  (PandaMovies, BananaMovies, MangoPorn, SpeedPorn — başlık "Loading…"), 404/429 verenler
+  (YouPerv, PornMZ). ASMR'de aynı eleme: ASMRHoney, AudioLove, NoodleDude, ASMRX, WildKittys,
+  SearchSoundgasm, BuzzPorn ve `simpcity.cr`'in yapma `?_xfClientLoadTime={q}` adresi.
+- **Kapsam dışı bırakılan üç satır**: marka adında "leak" geçen **LatestLeaks** (rıza dışı sızıntı
+  çağrışımı), marka adında "teen" geçen **TeenagePornX** ve **NetFapX.net** (netfapx.com'un klonu,
+  aynı markanın ikinci satırı) — yerleri sıkı geçişte sıradaki doğrulanmış sitelerle dolduruldu
+  (PornoFlix, PornVibe, NePorn).
+- **Katalog** (`ADULT_ENGINES` 19 → **54**, `ALL_ENGINES` 30 + 54 = **84**): PornGo (`!pg`),
+  YesPornVip (`!ypv`), Porn00 (`!p00`), XXXFiles (`!xxf`), XMoviesForYou (`!xmfy`), FullPorner
+  (`!fpor`), PornoVideosHub (`!pvh`), PornSlash (`!psl`), TrendyPorn (`!tpn`), PornTrex (`!ptx`),
+  XMegaDrive (`!xmd`), HDPorn92 (`!hp92`), Porn4Days (`!p4d`), FreeoMovie (`!fom`), PornoBae
+  (`!pbae`), CzechVideo (`!czv`), YesPorn XXX (`!ypx`), WatchPorn (`!wpn`), NetFapX (`!nfx`),
+  BestPorn4Free (`!bpf`), LetsJerk (`!ljk`), StreamPorn (`!stpn`), XXVideoss (`!xxv`), FullXXXMovie
+  (`!fxx`), IcePornCasting (`!ipc`), SwingerPornFun (`!spf`), LatestPornVideo (`!lpv`), PornoFlix
+  (`!pfl`), PornVibe (`!pvb`), NePorn (`!npn`) + EroASMR (`!eas`), Hentai ASMR (`!ham`), Japanese
+  ASMR (`!jas`), PMVtube (`!pmv`), NudeVista (`!nvd`). Her satır 1.4.5 deseniyle geldi: `adult:
+  true`, `category: 'yetişkin'`, `enabled: false`, tek `{q}` şablonu; kapı ve yedi sınır hiç
+  değişmedi — yeni satırlar da onaysız hiçbir yüzeyden görünmez.
+- **Ad kanıtı (TPD etiketi değil, sitenin kendi beyanı)**: üç satır markanın kendi
+  `<title>`/`og:site_name` değeriyle yazıldı — "YesPornPleaseXXX" değil **YesPorn XXX**
+  (og:site_name), "JustFullPorn" değil **BestPorn4Free** (bestporn4free.com, başlık "Best Porn for
+  Free"), "FullXXXMovies" değil **FullXXXMovie** (fullxxxmovie.com). CzechVideo için kanıt
+  `og:site_name="Czech Sex Video…"` + 93 geçen "czech" izi; NudeVista'nın ana sayfa başlığı
+  "NudeVista Free Porn Search Engine".
+- **Renk kaynağı dürüstlüğü (35/35 plaka)**: bu 35 siteden hiçbiri marka plakası sayılabilecek bir
+  renk ilan etmiyor. Ölçülen ya beyaz/siyah üst çubuğu (`#ffffff`, `#000000`, `#0E0E10`,
+  `#0e0e0e`, `#141416`, `#07070d`, `#0b1310`), ya üç ayrı markada aynı çıkan şablon değeri
+  (`#da532c` — PornGo, XXXFiles, ThePornArea) ya da Facebook eklentilerinin `#2b5797`'si
+  (PornTrex). Bu yüzden 35 satırın hepsi `ADULT_PLATE = #7A1F2B` taşıyor; uydurma marka rengi yok.
+  Toplamda 54 satırın 48'i plaka, 6'sı 1.4.5'te ölçülmüş gerçek `<meta>` beyanı.
+- **`space` alanı 3 satıra daha yayıldı**: xMegaDrive (`/search/big%20tits` → **403 Forbidden**,
+  tireli → 200), NePorn (`%20` → **"Access Denied"**, tireli → "Search Results for big tits") ve
+  CzechVideo (`%20` → 200 ama başlık "New Porn Videos", yani sorgu yok sayılıyor; tireli →
+  "Big Tits Porn Videos"). Kalan yol-şablonlu satırlar (XXXFiles, PornSlash, WatchPorn, NetFapX,
+  Japanese ASMR) `%20` ile de başlıkta yankı veriyor, dokunulmadı. `space` taşıyan satır sayısı
+  4 (SxyPrn + 3 yeni) ve selftest bunu kilitliyor.
+- **Karolar**: `npm run logos:engines` artık **84 karo** üretiyor (24 resmî vektör, 1 el yapımı,
+  **59 harf plakası**); 35 yeni dosya `assets/engines/`'e girdi ve `engine-logos.js`'e import +
+  tablo anahtarı olarak bağlandı. `simple-icons` paketi bu 35 markanın hiçbirinin vektörünü
+  taşımıyor (çevrimdışı paket), o yüzden hepsi +18 plakasında harf karosu.
+- **Sözlük değişmedi**: kapı metinleri sayıyı `{count}` ile ana süreçten aldığı için yeni motor
+  başına anahtar gerekmedi — `npm run check:i18n` yine **2036 anahtar / PASS**.
+- **Selftest** 141 kontrolde kaldı, ama +18 kontrollerinin sayıları 19 → **54** ve 49 → **84**'e
+  çıktı; üç yeni assert eklendi: `space` taşıyan satır sayısı 4, 35 theporndude satırının hepsi
+  plaka renginde ve kapalı doğuyor, tireli şablonlarda `%20` kalmıyor. Canlı arayüz yürüyüşü artık
+  30 çipten **84 çipe** çıkıyor ve **54** +18 rozeti sayıyor.
+
 ## Komut paleti (Ctrl K)
 
 Tek kutudan dört iş yapılır; palet ekranın ortasında, arka plan karartmalı ve
@@ -1339,7 +1411,7 @@ src/main/
   links.js      bağlantı kütüphanesi CRUD
   engines.js    harici arama motorları + doğrulama + operatör ayrıştırma + derin arama planı
                 + 1.4.5: ADULT_ENGINES (19 satır), ALL_ENGINES, tek süzgeç `visibleEngines`
-                ve `reconcileEngines`
+                ve `reconcileEngines` + 1.5.0: aynı dizi theporndude satırlarıyla 54'e çıktı
   tabs.js       WebContentsView sekme yönetimi (sıralama + ayrı pencereye ayırma + 1.0.0 oturum
                 + 1.3.0: uyuyan sekmeler, çalışma alanı uygulama, kapanan sekme yığını
                 + 1.4.0: sansürlü/gizli sekme yürütmesi, adres sızdırmayan anlık görüntü)
@@ -1399,8 +1471,8 @@ src/renderer/   React arayüzü (App.jsx, main.jsx)
                 GpuDrivers, ScheduledClean, GameProfiles, NetDiag, PortsList — 1.3.0),
                 disk/ (DiskMap: treemap · halka · çubuk; Analyses, SystemCards, HealthCard),
                 repair/ (RepairCatalog, SecurityScan, InstalledApps — 1.3.0),
-                AppLauncher, GamesLibrary, ui/, hub/, icons/ (+ engine-logos.js: 49 marka
-                karosunu içe aktarır — 1.4.5'te 19 +18 plakası eklendi), UpdateCard (güncelleme
+                AppLauncher, GamesLibrary, ui/, hub/, icons/ (+ engine-logos.js: 84 marka
+                karosunu içe aktarır — 1.4.5'te 19, 1.5.0'da 35 +18 plakası eklendi), UpdateCard (güncelleme
                 kartı) + LanguageGate (ilk açılış sorusu) — 0.9.0
   lib/          store, router (hash), omni, actions, api, nav, format, bus, cn, treemap, fuzzy,
                 overlay (açık popup sayacı), fullscreen (0.7.0 tam ekran durumu), markdown (1.2.0:
@@ -1417,7 +1489,7 @@ scripts/        shots.cjs, make-icon.cjs, check-icons.cjs, check-i18n.cjs, check
                 engine-logos.cjs (1.1.0: marka karolarını üretir, ağa çıkmaz),
                 probe-stream.js, inspect-browsers.js
 assets/         novus-logo.svg · brand/ (Novus Stream işareti) · engines/ (1.1.0'da 30, 1.4.5 ile
-                49 marka karosu — bundle'a gömülmez, `app://` üzerinden dosyanın kendisi
+                49, 1.5.0 ile 84 marka karosu — bundle'a gömülmez, `app://` üzerinden dosyanın kendisi
                 servis edilir)
 build/          icon.png / icon-<size>.png / icon.ico (electron-builder için hazır)
 dist/renderer/  vite çıktısı (index.html + assets/novus.js + novus.css) — üretilir, commit'lenmez
@@ -1472,7 +1544,7 @@ doğru diye belgeleyen bir tuzak. Onar sayfası eklendiğinde tam olarak bu oldu
 alınmadan önce çizilen rota (`[data-page]`) istenenle karşılaştırılır; tutmazsa dosya hiç
 yazılmaz ve `shots.cjs` koşuyu FAILED sayar.
 
-Selftest mağazayı, URL çözümlemeyi, 30 + 19 motorluk kataloğu (+18 kapısının yedi sınırını da),
+Selftest mağazayı, URL çözümlemeyi, 30 + 54 motorluk kataloğu (+18 kapısının yedi sınırını da),
 operatör ayrıştırma + zaman
 penceresi + derin arama planını, motor argv'lerini, tarayıcı keşfini, Novus Stream
 kaydını ve sürüm karşılaştırmayı, derlenmiş bundle'ı, `app://` üzerinden React kabuğunun
@@ -1484,6 +1556,21 @@ ana sürece yansıdığı, kenar çubuğu daraltma / hub görünüm / kısayol l
 bağlantıları, açılır listelerin gömülü sayfanın **üstünde** çizildiği (ve kapanınca
 görünümün geri geldiği, kayıt bırakmadığı) ve **yakalanmamış renderer hatası olmadığı**
 doğrulanır.
+
+**Zamanlayıcı bütçeleri (1.5.0):** `Zamanlanmış temizlik` kartındaki çalışma düğmesi günlüğe satırı
+iş **bitince** yazıyor (`.reg` yedekleri + temizlik + haftalık rapor + güvenlik taraması + disk nabzı).
+Aynı makinede art arda iki koşunun satırları ölçüldü: toplam **44 s** ve **69 s**. UI denetlemesi
+45 s beklediği için ikinci koşulda satıra yetişemiyor ve kart denetlemesi `sched-run` adımında
+düşüyordu; bütçe ölçülen en kötü sürenin yaklaşık iki katına (**150 s**) çıkarıldı — beklenti yine
+`data-sched-at` değerinin gerçekten değişmesidir, koşul gevşetilmedi. Bu uzama `--selftest` zorunlu
+çıkış bekçisinin 10 dakikalık tavanına dayandığı için bekçi **15 dakikaya** alındı.
+
+Aynı kartın profil adımı da sessiz bir tuzağı ortaya çıkardı: "Şimdi uygula" bir PowerShell süreç
+sorgusu çalıştırıp 1–3 saniye boyunca kartın meşgul anahtarını tutuyor, satır silme işlevi ise ilk
+satırda meşgulse tıklamayı **hiçbir hata vermeden yutuyor**. Denetleme sabit 900 ms beklediği için
+makine yüklenince silme hiç olmuyor ve satır DOM'da kalıyordu. Artık önce düğmenin gerçekten
+tıklanabilir olması bekleniyor, sonra silme satır düşene kadar yineleniyor; beklenti yine aynı
+(satır DOM'dan gidecek ve depoda iz kalmayacak). Üç düzeltmenin ardından soğuk koşu **141/141**.
 
 Çöp temizleyici kontrolleri ayrı bir sınıf: koruyucu birim testleri (içerme,
 kök sağlamlığı, onay/biçim/id redleri, `--selftest` id kısıtı) ve **kum havuzunda**
@@ -1683,7 +1770,9 @@ notlarını** (etki alanı rozeti, panelden arama/düzenleme/silme) ve **tek JSO
 hiçbirinden geçmez, araç çubuğu/arama/Ayarlar/paletteki **+18** düğmesi dört uyarılı + onay
 kutulu perdeden sonra açılır, tek tıkla geri gizlenir), **kalıcı bilgi şeridi ile satır
 rozetlerini** ve **19 marka karosunu** (karo sayısı 49'a, doğrulama sayısı 141'e, sözlük 2036
-anahtara çıktı) getirdi.
+anahtara çıktı) getirdi. 1.5.0 aynı kapının arkasındaki kataloğu **theporndude.com'un "Free Porn
+Video Sites" ve "ASMR Porn Sites" kategorilerinden** 35 canlı doğrulanmış satırla büyüttü (+18
+motor 19 → 54, karo 49 → 84); kapı, yedi sınır, `{count}`'lu şerit ve sözlük (2036) değişmedi.
 
 Sırada (Başlatıcı'daki yol haritası kartı 1.1.0 ile yalnız imza maddesini gösteriyor; kalanlar depo
 tarafı plan):

@@ -100,6 +100,63 @@ const ADULT_ENGINES = [
   { id: 'ehentai', name: 'E-Hentai', shortcut: 'eh', category: 'yetişkin', color: ADULT_PLATE, template: 'https://e-hentai.org/?f_search={q}', enabled: false, adult: true },
   { id: 'gelbooru', name: 'Gelbooru', shortcut: 'gb', category: 'yetişkin', color: ADULT_PLATE, template: 'https://gelbooru.com/index.php?page=post&s=list&tags={q}', enabled: false, adult: true },
   { id: 'javdatabase', name: 'JAV Database', shortcut: 'jav', category: 'yetişkin', color: '#9F00A7', template: 'https://www.javdatabase.com/?s={q}', enabled: false, adult: true },
+  /*
+   * 1.5.0 · theporndude.com'un iki kategorisinden 35 satır. Kaynak olarak sitenin kendi kartları
+   * kullanıldı: "Free Porn Video Sites" (101 kart) ve "ASMR Porn Sites" (33 kart). Her satır üç
+   * geçişten geçti (ölçüm 24.12.2026):
+   *   1) Kartın `data-external-link` adresi açıldı; oradaki arama formunun gerçek parametre adı ve
+   *      yolu şablona yazıldı (tahmin edilen parametre adları elendi — `?email=` gibi).
+   *   2) İki ayrı tek kelimelik sorgu (`blonde`, `latina` / `whisper`, `sleep`) ile HTTP 200 ve
+   *      sorgunun <title> içinde geri dönmesi şarttı; ana sayfaya düşen, yönlendiren ya da başka
+   *      markaya geçen adresler elendi (PornHoarder, PornHD3x, PornHD8k, PornHD4K, Brazz, Bingato …).
+   *   3) Ad kanıtı: markanın kendi <title>/og:site_name değeri; kanıtla çelişen TPD etiketleri site
+   *      adıyla değiştirildi (YesPornPleaseXXX → "YesPorn XXX", JustFullPorn → "BestPorn4Free").
+   * Kapsam dışı bırakılanlar: marka adında "leak" geçenler (rıza dışı sızıntı çağrışımı), "teen"
+   * geçenler ve netfapx.com'un klonu netfapx.net — yerlerine sıradaki doğrulanmış satır geldi.
+   * Renk: 35 satırın hiçbirinde marka plakası sayılabilecek bir ilan yok. Ölçülenler ya beyaz/siyah
+   * üst çubuğu (#ffffff, #000000, #0E0E10, #141416, #07070d) ya da üç ayrı markada aynı çıkan
+   * şablon değeri (#da532c, #2b5797); bu yüzden hepsi ADULT_PLATE taşıyor — uydurma marka rengi yok.
+   */
+  // --- theporndude · ücretsiz "premium" uzun film siteleri ---
+  { id: 'porngo', name: 'PornGo', shortcut: 'pg', category: 'yetişkin', color: ADULT_PLATE, template: 'https://www.porngo.com/search/?q={q}', enabled: false, adult: true },
+  { id: 'yespornvip', name: 'YesPornVip', shortcut: 'ypv', category: 'yetişkin', color: ADULT_PLATE, template: 'https://yesporn.vip/search/?q={q}', enabled: false, adult: true },
+  { id: 'porn00', name: 'Porn00', shortcut: 'p00', category: 'yetişkin', color: ADULT_PLATE, template: 'https://www.porn00.org/searching/?q={q}', enabled: false, adult: true },
+  { id: 'xxxfiles', name: 'XXXFiles', shortcut: 'xxf', category: 'yetişkin', color: ADULT_PLATE, template: 'https://www.xxxfiles.com/search/{q}', enabled: false, adult: true },
+  { id: 'xmoviesforyou', name: 'XMoviesForYou', shortcut: 'xmfy', category: 'yetişkin', color: ADULT_PLATE, template: 'https://xmoviesforyou.com/search?q={q}', enabled: false, adult: true },
+  { id: 'fullporner', name: 'FullPorner', shortcut: 'fpor', category: 'yetişkin', color: ADULT_PLATE, template: 'https://fullporner.com/search?q={q}', enabled: false, adult: true },
+  { id: 'pornovideoshub', name: 'PornoVideosHub', shortcut: 'pvh', category: 'yetişkin', color: ADULT_PLATE, template: 'https://pornovideoshub.com/?s={q}', enabled: false, adult: true },
+  { id: 'pornslash', name: 'PornSlash', shortcut: 'psl', category: 'yetişkin', color: ADULT_PLATE, template: 'https://www.pornslash.com/search/{q}', enabled: false, adult: true },
+  { id: 'trendyporn', name: 'TrendyPorn', shortcut: 'tpn', category: 'yetişkin', color: ADULT_PLATE, template: 'https://www.trendyporn.com/searchgate.php?q={q}', enabled: false, adult: true },
+  { id: 'porntrex', name: 'PornTrex', shortcut: 'ptx', category: 'yetişkin', color: ADULT_PLATE, template: 'https://www.porntrex.com/search/?q={q}', enabled: false, adult: true },
+  /* xMegaDrive yol içinde %20 kabul etmiyor: `search/big%20tits` → 403, `search/big-tits` → 200. */
+  { id: 'xmegadrive', name: 'XMegaDrive', shortcut: 'xmd', category: 'yetişkin', color: ADULT_PLATE, template: 'https://www.xmegadrive.com/search/{q}', space: '-', enabled: false, adult: true },
+  { id: 'hdporn92', name: 'HDPorn92', shortcut: 'hp92', category: 'yetişkin', color: ADULT_PLATE, template: 'https://hdporn92.com/?s={q}', enabled: false, adult: true },
+  { id: 'porn4days', name: 'Porn4Days', shortcut: 'p4d', category: 'yetişkin', color: ADULT_PLATE, template: 'https://porn4days.pw/search/?s={q}', enabled: false, adult: true },
+  { id: 'freeomovie', name: 'FreeoMovie', shortcut: 'fom', category: 'yetişkin', color: ADULT_PLATE, template: 'https://www.freeomovie.to/?s={q}', enabled: false, adult: true },
+  { id: 'pornobae', name: 'PornoBae', shortcut: 'pbae', category: 'yetişkin', color: ADULT_PLATE, template: 'https://pornobae.com/?s={q}', enabled: false, adult: true },
+  /* Boşluk tire: `%20` hâlde arama çalışmıyor, ana sayfanın genel listesi dönüyor (24.12.2026). */
+  { id: 'czechvideo', name: 'CzechVideo', shortcut: 'czv', category: 'yetişkin', color: ADULT_PLATE, template: 'https://czechvideo.net/search/{q}', space: '-', enabled: false, adult: true },
+  { id: 'yespornxxx', name: 'YesPorn XXX', shortcut: 'ypx', category: 'yetişkin', color: ADULT_PLATE, template: 'https://yespornpleasexxx.com/?s={q}', enabled: false, adult: true },
+  { id: 'watchporn', name: 'WatchPorn', shortcut: 'wpn', category: 'yetişkin', color: ADULT_PLATE, template: 'https://watchporn.to/search/{q}', enabled: false, adult: true },
+  { id: 'netfapx', name: 'NetFapX', shortcut: 'nfx', category: 'yetişkin', color: ADULT_PLATE, template: 'https://netfapx.com/search/{q}', enabled: false, adult: true },
+  { id: 'bestporn4free', name: 'BestPorn4Free', shortcut: 'bpf', category: 'yetişkin', color: ADULT_PLATE, template: 'https://bestporn4free.com/?s={q}', enabled: false, adult: true },
+  { id: 'letsjerk', name: 'LetsJerk', shortcut: 'ljk', category: 'yetişkin', color: ADULT_PLATE, template: 'https://letsjerk.tv/?s={q}', enabled: false, adult: true },
+  { id: 'streamporn', name: 'StreamPorn', shortcut: 'stpn', category: 'yetişkin', color: ADULT_PLATE, template: 'https://streamporn.li/?s={q}', enabled: false, adult: true },
+  { id: 'xxvideoss', name: 'XXVideoss', shortcut: 'xxv', category: 'yetişkin', color: ADULT_PLATE, template: 'https://xxvideoss.org/?s={q}', enabled: false, adult: true },
+  { id: 'fullxxxmovie', name: 'FullXXXMovie', shortcut: 'fxx', category: 'yetişkin', color: ADULT_PLATE, template: 'https://fullxxxmovie.com/?s={q}', enabled: false, adult: true },
+  { id: 'iceporncasting', name: 'IcePornCasting', shortcut: 'ipc', category: 'yetişkin', color: ADULT_PLATE, template: 'https://www.iceporncasting.com/?s={q}', enabled: false, adult: true },
+  { id: 'swingerpornfun', name: 'SwingerPornFun', shortcut: 'spf', category: 'yetişkin', color: ADULT_PLATE, template: 'https://swingerpornfun.com/?s={q}', enabled: false, adult: true },
+  { id: 'latestpornvideo', name: 'LatestPornVideo', shortcut: 'lpv', category: 'yetişkin', color: ADULT_PLATE, template: 'https://latestpornvideo.com/?s={q}', enabled: false, adult: true },
+  { id: 'pornoflix', name: 'PornoFlix', shortcut: 'pfl', category: 'yetişkin', color: ADULT_PLATE, template: 'https://pornoflix.com/search?q={q}', enabled: false, adult: true },
+  { id: 'pornvibe', name: 'PornVibe', shortcut: 'pvb', category: 'yetişkin', color: ADULT_PLATE, template: 'https://pornvibe.org/?s={q}', enabled: false, adult: true },
+  /* Neporn `%20` için "Access Denied" dönüyor; tireli yol normal sonuç sayfası veriyor. */
+  { id: 'neporn', name: 'NePorn', shortcut: 'npn', category: 'yetişkin', color: ADULT_PLATE, template: 'https://neporn.com/search/{q}', space: '-', enabled: false, adult: true },
+  // --- theporndude · ASMR (sesli +18) ---
+  { id: 'eroasmr', name: 'EroASMR', shortcut: 'eas', category: 'yetişkin', color: ADULT_PLATE, template: 'https://eroasmr.com/?s={q}', enabled: false, adult: true },
+  { id: 'hentaiasmr', name: 'Hentai ASMR', shortcut: 'ham', category: 'yetişkin', color: ADULT_PLATE, template: 'https://hentaiasmr.moe/?s={q}', enabled: false, adult: true },
+  { id: 'japaneseasmr', name: 'Japanese ASMR', shortcut: 'jas', category: 'yetişkin', color: ADULT_PLATE, template: 'https://japaneseasmr.com/search/{q}', enabled: false, adult: true },
+  { id: 'pmvtube', name: 'PMVtube', shortcut: 'pmv', category: 'yetişkin', color: ADULT_PLATE, template: 'https://pmvtube.com/?s={q}', enabled: false, adult: true },
+  { id: 'nudevista', name: 'NudeVista', shortcut: 'nvd', category: 'yetişkin', color: ADULT_PLATE, template: 'https://www.nudevista.com/?q={q}', enabled: false, adult: true },
 ];
 
 /** Depoya tohumlanan liste: normal katalog önce, kapılı +18 seti sonra. */

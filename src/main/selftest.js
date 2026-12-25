@@ -196,12 +196,12 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
   });
 
   /*
-   * 1.4.5 · +18 kataloğu. Kapının arkasında ne olduğunu kendisi söylemeyen bir liste yok: 19 satır,
+   * 1.4.5 · +18 kataloğu. Kapının arkasında ne olduğunu kendisi söylemeyen bir liste yok: 54 satır,
    * tekil kimlik/kısayol, hepsi kapalı doğar. `enabled: false` bilinçli — kapıyı açmak ile her sorguyu
-   * 19 sekmeye dağıtmak aynı şey değildir.
+   * 54 sekmeye dağıtmak aynı şey değildir.
    */
-  await check('adult catalogue: 19 gated engines, no id or shortcut collision', () => {
-    assert.equal(ADULT_ENGINES.length, 19, '+18 motor sayısı 19 değil');
+  await check('adult catalogue: 54 gated engines, no id or shortcut collision', () => {
+    assert.equal(ADULT_ENGINES.length, 54, '+18 motor sayısı 54 değil');
     assert.equal(ADULT_ENGINES.length, adult.COUNT, 'katalog ile kapı modülünün sayısı ayrı');
     assert.equal(ALL_ENGINES.length, DEFAULT_ENGINES.length + ADULT_ENGINES.length, 'ALL_ENGINES iki seti toplamıyor');
     assert.equal(new Set(ALL_ENGINES.map((e) => e.id)).size, ALL_ENGINES.length, '+18 kimliği mevcut motorla çakışıyor');
@@ -217,7 +217,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       assert.ok(!DEFAULT_ENGINES.some((e) => e.id === engine.id || e.shortcut === engine.shortcut), `${engine.id}: düz kataloğuyla çakışıyor`);
     }
     assert.ok(CATEGORIES.includes(ADULT_CATEGORY), '+18 kategorisi CATEGORIES içinde yok');
-    assert.equal(ALL_ENGINES.filter((e) => e.adult === true).length, 19, 'bayraklı satır sayısı 19 değil');
+    assert.equal(ALL_ENGINES.filter((e) => e.adult === true).length, 54, 'bayraklı satır sayısı 54 değil');
     /* `space` bir biçim anahtarıdır: site anahtarı yolun içine koyan motorlarda `%20` reddedilir.
        Yalnızca tire/artı geçerli, başka bir değer zinciri bozar — bu yüzden burada kilitlenir. */
     const sxy = ADULT_ENGINES.find((e) => e.id === 'sxyprn');
@@ -227,6 +227,22 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
     assert.equal(buildUrl(ADULT_ENGINES[0], 'latex dress'), 'https://www.pornhub.com/video/search?search=latex%20dress', '`space` diğer motora sıçradı');
     for (const engine of ADULT_ENGINES) {
       assert.ok(engine.space === undefined || engine.space === '-' || engine.space === '+', `${engine.id}: geçersiz space`);
+    }
+    /* 1.5.0 · theporndude satırlarından üçü de yolu kısaltıyor: `%20` ya 403/"Access Denied" ya da
+       ana sayfanın genel listesi dönüyor, tireli yol gerçek sonuç sayfası veriyor (24.12.2026). */
+    for (const id of ['xmegadrive', 'czechvideo', 'neporn']) {
+      assert.equal(ADULT_ENGINES.find((e) => e.id === id)?.space, '-', `${id}: boşluk çevirisi yok`);
+      assert.notEqual(buildUrl(ADULT_ENGINES.find((e) => e.id === id), 'big tits').includes('%20'), true, `${id}: boşluk hâlâ %20`);
+    }
+    assert.equal(ADULT_ENGINES.filter((e) => e.space).length, 4, 'space taşıyan satır sayısı 4 değil');
+    /* 1.5.0 · 35 yeni satırın tamamı Novus +18 plakasında: hiçbiri için marka rengi uydurulmadı. */
+    const tpdIds = ['porngo', 'yespornvip', 'porn00', 'xxxfiles', 'xmoviesforyou', 'fullporner', 'pornovideoshub', 'pornslash', 'trendyporn', 'porntrex', 'xmegadrive', 'hdporn92', 'porn4days', 'freeomovie', 'pornobae', 'czechvideo', 'yespornxxx', 'watchporn', 'netfapx', 'bestporn4free', 'letsjerk', 'streamporn', 'xxvideoss', 'fullxxxmovie', 'iceporncasting', 'swingerpornfun', 'latestpornvideo', 'pornoflix', 'pornvibe', 'neporn', 'eroasmr', 'hentaiasmr', 'japaneseasmr', 'pmvtube', 'nudevista'];
+    assert.equal(tpdIds.length, 35, 'theporndude satır listesi 35 değil');
+    for (const id of tpdIds) {
+      const engine = ADULT_ENGINES.find((e) => e.id === id);
+      assert.ok(engine, `theporndude satırı katalopta yok: ${id}`);
+      assert.equal(engine.color, '#7A1F2B', `${id}: marka rengi uydurulmuş gibi plaka değil`);
+      assert.equal(engine.enabled, false, `${id}: kapalı doğmuyor`);
     }
   });
 
@@ -275,10 +291,10 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
 
       const opened = adult.setGate({ on: true, confirm: true });
       assert.equal(opened?.unlocked, true, 'onaylı açlık kapıyı açmadı');
-      assert.equal(opened?.engines?.length, ALL_ENGINES.length, 'açık liste 49 motor vermedi');
+      assert.equal(opened?.engines?.length, ALL_ENGINES.length, 'açık liste 84 motor vermedi');
       const status = opened?.status ?? {};
-      assert.equal(status.total, 19, 'durum +18 sayısını bildirmiyor');
-      assert.equal(status.shown, 19, 'durum gösterilen sayıyı bildirmiyor');
+      assert.equal(status.total, 54, 'durum +18 sayısını bildirmiyor');
+      assert.equal(status.shown, 54, 'durum gösterilen sayıyı bildirmiyor');
       assert.equal(status.hidden, 0, 'durum gizli sayıyı sıfırlamadı');
       assert.deepEqual(status.autoSelected, [], 'kapı açılmakla bir +18 motor seçili geldi');
       assert.equal(adult.guard(ADULT_ENGINES[0]), null, 'açık kapı kendi satırını engelliyor');
@@ -286,7 +302,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       const closed = adult.setGate({ on: false });
       assert.equal(closed?.unlocked, false, 'kapatma onay istedi');
       assert.equal(closed?.engines?.length, DEFAULT_ENGINES.length, 'kapatınca liste süzülmedi');
-      assert.equal(closed?.status?.hidden, 19, 'kapatınca gizli sayısı 19 olmadı');
+      assert.equal(closed?.status?.hidden, 54, 'kapatınca gizli sayısı 54 olmadı');
       assert.equal(typeof adult.guard(ADULT_ENGINES[0]), 'string', 'kapalı kapı kendi satırını serbest bıraktı');
       assert.equal(adult.guard(DEFAULT_ENGINES[0]), null, 'kapı düz motoru da engelliyor');
       /* Kapatma her koşulda geçerli: payload hiç olmazsa da kapı kapanır. */
@@ -314,7 +330,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
     const mine = custom.find((e) => e.id === 'benim');
     assert.equal(mine?.adult, undefined, 'özel satır +18 rolüne büründü');
     assert.equal(custom.length, ALL_ENGINES.length + 1, 'özel satır listeye eklenmedi');
-    assert.equal(custom.filter((e) => e.adult === true).length, 19, 'birleştirme +18 sayısını bozdu');
+    assert.equal(custom.filter((e) => e.adult === true).length, 54, 'birleştirme +18 sayısını bozdu');
     /* Yerleşik satır listeden düşürülmüşse geri gelir: kapıyı kapatmak satırı kaybetmek değildir. */
     assert.ok(reconcileEngines([], ALL_ENGINES).some((e) => e.id === hub.id && e.adult === true), 'düşürülen +18 satırı geri gelmedi');
     assert.equal(reconcileEngines(null, ALL_ENGINES).length, ALL_ENGINES.length, 'bozuk liste tohumu bozdu');
@@ -335,7 +351,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
 
   /* 1.1.0 (madde 9): an engine's icon is a file, not a hand drawn glyph table. Every built-in engine
      owns a tile under assets/engines/, the renderer imports those files and nothing else.
-     1.4.5: the table widened to ALL_ENGINES — the 19 gated rows are drawn from a file too, so the
+     1.4.5: the table widened to ALL_ENGINES — the gated rows are drawn from a file too, so the
      bundle must carry their tiles even though a locked build never asks for them. */
   await check('engine logos: one brand file per catalogue engine, wired through the bundle', () => {
     const root = path.join(__dirname, '..', '..');
@@ -6139,10 +6155,10 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
     /*
      * 1.4.5: +18 sözünün arayüz karşılığı. Kapalıyken şeritte tek bir kapılı çip bile olmamalı,
      * genel `settings:set` kanalı kapıyı açmamalı, onaysız istek ana süreçte reddedilmeli; düğme
-     * ancak onay kutusu işaretlenince çalışmalı ve işaretlemeden sonra 19 satır gerçekten gelmeli.
+     * ancak onay kutusu işaretlenince çalışmalı ve işaretlemeden sonra 54 satır gerçekten gelmeli.
      * Kapı yine aynı bildirim satırından tek tıkla kapanmalı.
      */
-    await check('adult gate: the +18 button reveals 19 engines and the notice hides them', async () => {
+    await check('adult gate: the +18 button reveals 54 engines and the notice hides them', async () => {
       const base = DEFAULT_ENGINES.length;
       const result = await probe(`(async () => {
         const wait = async (fn, ms = 9000) => { const d = Date.now() + ms; while (Date.now() < d) { if (fn()) return true; await new Promise((r) => setTimeout(r, 80)); } return false; };
@@ -6166,7 +6182,7 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
         document.querySelector('[data-adult-ack]').click();
         if (!await wait(() => document.querySelector('[data-adult-confirm]') && !document.querySelector('[data-adult-confirm]').disabled, 6000)) return { ok: false, step: 'ack' };
         document.querySelector('[data-adult-confirm]').click();
-        if (!await wait(() => chips() === ${base} + 19 && document.querySelector('[data-adult-notice]'), 9000)) return { ok: false, step: 'reveal', chips: chips(), notice: Boolean(document.querySelector('[data-adult-notice]')) };
+        if (!await wait(() => chips() === ${base} + 54 && document.querySelector('[data-adult-notice]'), 9000)) return { ok: false, step: 'reveal', chips: chips(), notice: Boolean(document.querySelector('[data-adult-notice]')) };
         const opened = { chips: chips(), gated: Boolean(gatedChip()), on: toggle().dataset.adultOn, tags: tags(), notice: document.querySelector('[data-adult-notice]').textContent, title: gatedChip()?.closest('button')?.title ?? '' };
         /* Satır geldi mi gerçekten kullanılabilir: çipe basmak onu seçili yapmalı. */
         gatedChip().closest('button').click();
@@ -6190,12 +6206,12 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
       assert.equal(result.smuggled.chips, base, 'ayar yaması şeridi açtı');
       assert.equal(result.refused, true, 'onaysız istek reddedilmedi');
       assert.equal(result.beforeAck.disabled, true, 'onay işaretlenmeden düğme basılabilir');
-      assert.equal(result.opened.chips, base + 19, '+18 butonuna basınca motorlar gelmedi');
+      assert.equal(result.opened.chips, base + 54, '+18 butonuna basınca motorlar gelmedi');
       assert.equal(result.opened.gated, true, 'açıldıktan sonra marka çipi yok');
       assert.equal(result.opened.on, '1', 'düğme açık durum geçmedi');
-      assert.equal(result.opened.tags, 19, 'motor satırları +18 rozeti taşımıyor');
+      assert.equal(result.opened.tags, 54, 'motor satırları +18 rozeti taşımıyor');
       assert.match(result.opened.title, /pornhub\.com/, 'çip adresi markasını taşımıyor');
-      assert.ok(/19/.test(result.opened.notice), 'bildirim satırı sayıyı söylemiyor');
+      assert.ok(/54/.test(result.opened.notice), 'bildirim satırı sayıyı söylemiyor');
       assert.equal(result.after.chips, base, 'geri gizleme şeridi toplamadı');
       assert.equal(result.after.gated, false, 'geri gizleme sonrası +18 çipi kaldı');
       assert.equal(result.after.tags, 0, 'geri gizleme sonrası rozet kaldı');
@@ -6237,10 +6253,14 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           const overflow0 = ['[data-sched-card]', '[data-profiles-card]'].map((sel) => { const el = document.querySelector(sel); return el ? { sel, sw: el.scrollWidth, cw: el.clientWidth } : { sel, missing: true }; });
           const atBefore = document.querySelector('[data-sched-log-row]')?.getAttribute('data-sched-at') ?? '';
           document.querySelector('[data-sched-run]').click();
+          /* İş satırı yalnızca BİTİNCE yazılıyor: .reg yedekleri + temizlik + haftalık rapor + güvenlik
+             taraması + disk nabzı. Bu makinede ölçülen süre 44–69 s (scheduleLog satırlarının disk.at
+             eksi at alanı), o yüzden bütçe 45 s değil 150 s; satır yine gerçek olmalı, gevşetilmiş bir
+             koşul yok. */
           if (!await wait(() => {
             const first = document.querySelector('[data-sched-log-row]')?.getAttribute('data-sched-at') ?? '';
             return first !== '' && first !== atBefore;
-          }, 45000)) return { ok: false, step: 'sched-run', atBefore };
+          }, 150000)) return { ok: false, step: 'sched-run', atBefore, atNow: document.querySelector('[data-sched-log-row]')?.getAttribute('data-sched-at') ?? '' };
           const schedLogRows = document.querySelectorAll('[data-sched-log-row]').length;
           const schedLogText = document.querySelector('[data-sched-log-row]')?.innerText ?? '';
           const schedScanEl = document.querySelector('[data-sched-log-row] [data-sched-scan]');
@@ -6267,10 +6287,26 @@ async function runSelfTest({ tabs, mounted = false, probe = null, rendererErrors
           document.querySelector('[data-prof-save]').click();
           if (!await wait(() => !document.querySelector('[data-prof-name]') && (document.querySelector('[data-profile-row]')?.innerText ?? '').includes('Selftest Profil 2'), 5000)) return { ok: false, step: 'prof-edit-save' };
           document.querySelector('[data-profile-apply]').click();
-          await new Promise((r) => setTimeout(r, 900));
+          /* applyNow bir PowerShell süreç sorgusu çalıştırır ve iş bitene kadar kartın busy anahtarını
+             tutar; remove() ilk satırda "if (busy) return" dediği için o tıklamayı sessizce yutar.
+             Sabit 900 ms beklemek yüklü makinede yetmiyordu (sorgu 1–3 s): önce düğme gerçekten
+             tıklanabilir hale gelene kadar beklenir, sonra silme satır düşene kadar yinelenir.
+             Beklenti aynıdır — satır DOM'dan gitmeli ve kalıcı iz kalmamalı. */
+          await new Promise((r) => setTimeout(r, 250));
+          const applyReady = await wait(() => {
+            const btn = document.querySelector('[data-profile-apply]');
+            return Boolean(btn) && !btn.disabled;
+          }, 30000);
+          if (!applyReady) return { ok: false, step: 'prof-apply-busy' };
           const activeAttr = document.querySelector('[data-profile-row]')?.getAttribute('data-profile-active');
-          document.querySelector('[data-profile-remove]').click();
-          if (!await wait(() => !document.querySelector('[data-profile-row]'), 5000)) return { ok: false, step: 'prof-remove' };
+          let profRemoved = false;
+          for (let deneme = 0; deneme < 12 && !profRemoved; deneme += 1) {
+            const del = document.querySelector('[data-profile-remove]');
+            if (!del) { profRemoved = true; break; }
+            if (!del.disabled) del.click();
+            profRemoved = await wait(() => !document.querySelector('[data-profile-row]'), 2500);
+          }
+          if (!profRemoved) return { ok: false, step: 'prof-remove' };
           location.hash = '#/hub';
           await new Promise((r) => setTimeout(r, 400));
           return { ok: true, schedStatus, gpuRows, gpuStatuses, overflow0, overflowGpu, profOverflow, schedLogRows, schedLogText, schedScan, schedScanTotal, schedDisk, schedDiskPct, diskToggle, rowText, profCountAfterAdd, activeAttr };

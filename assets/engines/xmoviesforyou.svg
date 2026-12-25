@@ -1,0 +1,9 @@
+<svg role="img" width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+  <title>XMoviesForYou</title>
+  <!-- Novus · scripts/engine-logos.cjs ile üretildi (npm run logos:engines). Bu dosyayı markanın resmî SVG/PNG ikonu ile değiştirirseniz 24x24 ölçünüzü koruyun; arayüz bu dosyayı kullanır. -->
+  <!-- Resmî vektör pakette yok (+18): harf plakası. Plak rengi markanın kendi &lt;meta&gt; beyanı, yoksa Novus +18 plakası. Gerçek logoyu bu dosyanın yerine koyun. -->
+  <rect width="24" height="24" rx="6.7" fill="#7A1F2B" />
+  <g transform="translate(12 12) scale(0.74) translate(-12 -12)">
+    <text x="12" y="12" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" text-anchor="middle" dominant-baseline="central">X</text>
+  </g>
+</svg>

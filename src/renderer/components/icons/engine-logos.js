@@ -7,9 +7,9 @@
  * import below into a hashed URL inside the built bundle, so the app draws the file itself; replacing
  * `assets/engines/bing.svg` with the logo Microsoft publishes is all it takes for that to show up.
  *
- * Since 1.4.5 the table also covers the 18 gated (+18) engines. Their tiles exist in the bundle, but
- * the rows themselves never reach this layer while the gate is closed — the main process filters the
- * engine list, so a locked build cannot paint a single one of them.
+ * Since 1.4.5 the table also covers the gated (+18) engines, and since 1.5.0 that set is 54 rows.
+ * Their tiles exist in the bundle, but the rows themselves never reach this layer while the gate is
+ * closed — the main process filters the engine list, so a locked build cannot paint a single one.
  */
 
 import bing from '@assets/engines/bing.svg';
@@ -44,7 +44,7 @@ import yandex from '@assets/engines/yandex.svg';
 import youtube from '@assets/engines/youtube.svg';
 
 /*
- * 1.4.5 · +18 seti. Bu 19 plaka demeti de pakette durur; kapalı kapının altında hiçbir arayüz
+ * 1.4.5 · +18 seti. Bu 54 plaka demeti de pakette durur; kapalı kapının altında hiçbir arayüz
  * onları çizmez, çünkü motor listesi ana süreçte süzülür (`src/main/adult.js`). Yani dosyaların
  * varlığı bir sızıntı değil — satırlar gelmeden isimleri bile görünmez.
  */
@@ -67,6 +67,43 @@ import xhamster from '@assets/engines/xhamster.svg';
 import xnxx from '@assets/engines/xnxx.svg';
 import xozilla from '@assets/engines/xozilla.svg';
 import xvideos from '@assets/engines/xvideos.svg';
+
+/* 1.5.0 · theporndude.com'un iki kategorisinden gelen 35 satır (30 uzun film + 5 ASMR). */
+import bestporn4free from '@assets/engines/bestporn4free.svg';
+import czechvideo from '@assets/engines/czechvideo.svg';
+import eroasmr from '@assets/engines/eroasmr.svg';
+import freeomovie from '@assets/engines/freeomovie.svg';
+import fullporner from '@assets/engines/fullporner.svg';
+import fullxxxmovie from '@assets/engines/fullxxxmovie.svg';
+import hdporn92 from '@assets/engines/hdporn92.svg';
+import hentaiasmr from '@assets/engines/hentaiasmr.svg';
+import iceporncasting from '@assets/engines/iceporncasting.svg';
+import japaneseasmr from '@assets/engines/japaneseasmr.svg';
+import latestpornvideo from '@assets/engines/latestpornvideo.svg';
+import letsjerk from '@assets/engines/letsjerk.svg';
+import netfapx from '@assets/engines/netfapx.svg';
+import neporn from '@assets/engines/neporn.svg';
+import nudevista from '@assets/engines/nudevista.svg';
+import pmvtube from '@assets/engines/pmvtube.svg';
+import porn00 from '@assets/engines/porn00.svg';
+import porn4days from '@assets/engines/porn4days.svg';
+import pornobae from '@assets/engines/pornobae.svg';
+import pornoflix from '@assets/engines/pornoflix.svg';
+import porngo from '@assets/engines/porngo.svg';
+import pornovideoshub from '@assets/engines/pornovideoshub.svg';
+import pornslash from '@assets/engines/pornslash.svg';
+import porntrex from '@assets/engines/porntrex.svg';
+import pornvibe from '@assets/engines/pornvibe.svg';
+import streamporn from '@assets/engines/streamporn.svg';
+import swingerpornfun from '@assets/engines/swingerpornfun.svg';
+import trendyporn from '@assets/engines/trendyporn.svg';
+import watchporn from '@assets/engines/watchporn.svg';
+import xmegadrive from '@assets/engines/xmegadrive.svg';
+import xmoviesforyou from '@assets/engines/xmoviesforyou.svg';
+import xxxfiles from '@assets/engines/xxxfiles.svg';
+import xxvideoss from '@assets/engines/xxvideoss.svg';
+import yespornvip from '@assets/engines/yespornvip.svg';
+import yespornxxx from '@assets/engines/yespornxxx.svg';
 
 /**
  * engine id (src/main/engines.js) -> logo URL. One entry per built-in engine, so the settings list,
@@ -123,6 +160,42 @@ export const ENGINE_LOGOS = {
   xnxx,
   xozilla,
   xvideos,
+  /* 1.5.0 · theporndude satırları: id'ler src/main/engines.js ADULT_ENGINES ile bire aynı. */
+  bestporn4free,
+  czechvideo,
+  eroasmr,
+  freeomovie,
+  fullporner,
+  fullxxxmovie,
+  hdporn92,
+  hentaiasmr,
+  iceporncasting,
+  japaneseasmr,
+  latestpornvideo,
+  letsjerk,
+  netfapx,
+  neporn,
+  nudevista,
+  pmvtube,
+  porn00,
+  porn4days,
+  pornobae,
+  pornoflix,
+  porngo,
+  pornovideoshub,
+  pornslash,
+  porntrex,
+  pornvibe,
+  streamporn,
+  swingerpornfun,
+  trendyporn,
+  watchporn,
+  xmegadrive,
+  xmoviesforyou,
+  xxxfiles,
+  xxvideoss,
+  yespornvip,
+  yespornxxx,
 };
 
 /** The logo of an engine record: its own file first, then anything the id happens to match. */

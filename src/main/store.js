@@ -88,7 +88,7 @@ function defaults() {
       /* 1.3.0: boşta kalan arka plan sekmeleri bu kadar dakika sonra uyutulur (src/main/tabs.js).
          0 kapalı; seçilebilir değerler 0 / 15 / 30 / 60. */
       sleepAfter: 30,
-      /* +18 motor kapısı (src/main/adult.js, 1.4.5). Varsayılan kapalı: 19 yetişkin motor depoda
+      /* +18 motor kapısı (src/main/adult.js, 1.4.5→1.5.0). Varsayılan kapalı: 54 yetişkin motor depoda
          durur ama hiçbir sınırdan geçmez. Yalnızca yaş bilgisi onaylanırsa açılır, tek tıkla kapanır. */
       adultEngines: false,
       /* 1.1.0: Design Studio overrides (src/main/design.js). Empty means "every token at its

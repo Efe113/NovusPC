@@ -969,8 +969,10 @@ app.whenReady().then(async () => {
 
   if (SELFTEST) {
     // Never let a hung test keep the process alive (0.6.0 adds disk/GPU/schedule scans;
-    // 1.3.0 adds registry/port scans and eight UI probes, so the cap moved to 10 minutes).
-    setTimeout(() => app.exit(2), 600000).unref();
+    // 1.3.0 adds registry/port scans and eight UI probes, so the cap moved to 10 minutes;
+    // 1.5.0's 54 gated rows plus the weekly job's real 44–69 s run pushed the suite past that,
+    // so the cap is 15 minutes).
+    setTimeout(() => app.exit(2), 900000).unref();
   }
 
   app.on('activate', () => {
